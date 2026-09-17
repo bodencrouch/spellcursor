@@ -1,9 +1,14 @@
 from pathlib import Path
+import gc
 
 import pytest
+from PySide6.QtTest import QTest
 from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
 
 from lens.capture import PortalCapture, _PortalRequest, load_local_image
+
+APP = QApplication.instance() or QApplication([])
 
 
 class FakeBus:
@@ -110,3 +115,13 @@ def test_missing_session_bus_fails_once() -> None:
     capture.failed.connect(errors.append)
     capture.capture()
     assert errors == ["Screenshot portal is unavailable"]
+
+
+def test_finished_request_receivers_survive_full_deferred_delete_drain() -> None:
+    for index in range(20):
+        capture, operation = active_capture()
+        capture._finish(operation, "cancelled")
+        del operation, capture
+    gc.collect()
+    QTest.qWait(20)
+    APP.processEvents()

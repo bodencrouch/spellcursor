@@ -1,0 +1,463 @@
+"""Small controller and an explicit, in-memory snapshot review workspace."""
+import sys
+import uuid
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QMimeData, QTimer, Qt
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
+    QGridLayout, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QScrollArea,
+    QSpinBox, QSplitter, QTextEdit, QVBoxLayout, QWidget)
+from .capture import PortalCapture
+from .model import SpellcursorModel, PixelRect
+from .ocr import TesseractOcr
+from .theme import apply_theme
+from .widgets import MoveHandle, RowList, SnapshotCanvas
+
+
+def button(text, action, primary=False):
+    widget = QPushButton(text)
+    widget.setAccessibleName(text)
+    widget.setProperty("primary", primary)
+    widget.clicked.connect(action)
+    return widget
+
+
+def label(text, kind=None):
+    widget = QLabel(text)
+    widget.setWordWrap(True)
+    if kind:
+        widget.setProperty(kind, True)
+    return widget
+
+
+class ReviewWindow(QWidget):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.setWindowTitle("Spellcursor · Frozen snapshot")
+        self.resize(1080, 820)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        heading = QHBoxLayout()
+        heading.addWidget(label("Frozen snapshot", "title"))
+        heading.addStretch()
+        heading.addWidget(button("Capture screen", owner.capture_screen))
+        outer.addLayout(heading)
+        outer.addWidget(label("Select visible pixels. Recognized rows may differ from message boundaries.", "secondary"))
+        self.splitter = QSplitter(Qt.Horizontal)
+        outer.addWidget(self.splitter, 1)
+        source = QWidget()
+        source_layout = QVBoxLayout(source)
+        source_layout.setContentsMargins(0, 0, 0, 0)
+        self.canvas = SnapshotCanvas()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.canvas)
+        source_layout.addWidget(scroll, 1)
+        tools = QHBoxLayout()
+        tools.addWidget(label("Zoom"))
+        self.zoom = QComboBox()
+        self.zoom.setAccessibleName("Snapshot magnification")
+        self.zoom.addItems(["Fit", "150%", "200%", "300%"])
+        self.zoom.currentIndexChanged.connect(lambda i: self.canvas.set_zoom([1, 1.5, 2, 3][i]))
+        tools.addWidget(self.zoom)
+        tools.addWidget(button("Pin crop", owner.pin_crop))
+        source_layout.addLayout(tools)
+        focus = QHBoxLayout()
+        self.focus_check = QCheckBox("Reading focus strip")
+        self.focus_check.toggled.connect(self.update_focus)
+        self.focus_size = QSpinBox()
+        self.focus_size.setRange(24, 300)
+        self.focus_size.setValue(72)
+        self.focus_size.setAccessibleName("Focus strip height")
+        self.focus_size.valueChanged.connect(self.update_focus)
+        focus.addWidget(self.focus_check)
+        focus.addWidget(self.focus_size)
+        source_layout.addLayout(focus)
+        focus_position = QHBoxLayout()
+        focus_position.addWidget(label("Strip position"))
+        self.focus_position = QSpinBox()
+        self.focus_position.setRange(0, 100)
+        self.focus_position.setSuffix("%")
+        self.focus_position.setValue(50)
+        self.focus_position.setAccessibleName("Reading strip vertical position")
+        self.focus_position.valueChanged.connect(self.update_focus)
+        focus_position.addWidget(self.focus_position)
+        source_layout.addLayout(focus_position)
+        geometry = QGridLayout()
+        self.coordinates = {}
+        for i, name in enumerate(("Left", "Top", "Width", "Height")):
+            field = QSpinBox()
+            field.setAccessibleName(name + " in source pixels")
+            field.setRange(0, 100000)
+            field.valueChanged.connect(owner.numeric_crop)
+            self.coordinates[name] = field
+            geometry.addWidget(label(name), i // 2, (i % 2) * 2)
+            geometry.addWidget(field, i // 2, (i % 2) * 2 + 1)
+        source_layout.addLayout(geometry)
+        self.recognize = button("Recognize selection", owner.recognize, True)
+        source_layout.addWidget(self.recognize)
+        self.splitter.addWidget(source)
+        panel = QWidget()
+        side = QVBoxLayout(panel)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.addWidget(label("Recognized rows", "title"))
+        self.rows = RowList()
+        self.rows.setAccessibleName("Recognized text rows")
+        self.rows.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.rows.setMinimumHeight(120)
+        self.rows.setMaximumHeight(160)
+        self.rows.itemSelectionChanged.connect(owner.rows_selected)
+        side.addWidget(self.rows)
+        row_actions = QGridLayout()
+        row_actions.addWidget(button("Select all", self.rows.selectAll), 0, 0)
+        row_actions.addWidget(button("Toggle focused row", owner.toggle_row), 0, 1)
+        row_actions.addWidget(button("Extend to focused row", owner.extend_rows), 1, 0, 1, 2)
+        row_actions.addWidget(button("Add selected", owner.add_selected, True), 2, 0, 1, 2)
+        side.addLayout(row_actions)
+        side.addWidget(label("Collection · capture order", "title"))
+        self.entries = QListWidget()
+        self.entries.setAccessibleName("Collected entries; duplicates are retained")
+        self.entries.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.entries.setMinimumHeight(90)
+        self.entries.setMaximumHeight(120)
+        side.addWidget(self.entries)
+        side.addWidget(button("Remove selected entries", owner.remove_entries))
+        side.addWidget(label("Review text", "title"))
+        self.editor = QTextEdit()
+        self.editor.setAcceptRichText(False)
+        self.editor.setAccessibleName("Editable collection export text")
+        self.editor.setMinimumHeight(100)
+        self.editor.setMaximumHeight(140)
+        self.editor.textChanged.connect(owner.edit_text)
+        side.addWidget(self.editor)
+        self.edited = label("Edits apply to text and HTML export.", "secondary")
+        side.addWidget(self.edited)
+        side.addWidget(button("Replace edits with collected rows", owner.replace_edits))
+        exports = QGridLayout()
+        exports.addWidget(button("Copy text", owner.copy_text), 0, 0)
+        exports.addWidget(button("Copy HTML", owner.copy_html), 0, 1)
+        exports.addWidget(button("Copy image", owner.copy_image), 1, 0)
+        exports.addWidget(button("Clear collection", owner.clear), 1, 1)
+        outer.addLayout(exports)
+        side.addWidget(label("Image copy is the current source crop. Clipboard contents can remain after Clear.", "secondary"))
+        side_scroll = QScrollArea()
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setWidget(panel)
+        self.splitter.addWidget(side_scroll)
+        self.splitter.setSizes([640, 380])
+        self.status = label("Capture a screen to begin", "secondary")
+        outer.addWidget(self.status)
+
+    def update_focus(self, *_):
+        self.canvas.focus_height = self.focus_size.value() if self.focus_check.isChecked() else 0
+        self.canvas.focus_y = self.canvas.height() * self.focus_position.value() / 100
+        self.canvas.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.splitter.setOrientation(Qt.Vertical if self.width() < 760 else Qt.Horizontal)
+
+
+class SpellcursorController(QWidget):
+    def __init__(self, capture=None, ocr=None):
+        super().__init__()
+        self.model = SpellcursorModel()
+        self.capture = capture or PortalCapture(parent=self)
+        self.ocr = ocr or TesseractOcr(parent=self)
+        self.capture_id = ""
+        self.pinned = None
+        self._hidden = []
+        self._capturing = False
+        self._updating = False
+        self._row_anchor = 0
+        self.capture_timer = QTimer(self, singleShot=True, interval=180)
+        self.capture_timer.timeout.connect(self._request_capture)
+        self.setWindowTitle("Spellcursor")
+        self.setWindowFlag(Qt.WindowStaysOnTopHint)
+        self.resize(320, 230)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 16)
+        handle = MoveHandle()
+        handle.setAccessibleName("Move Spellcursor window")
+        handle_layout = QHBoxLayout(handle)
+        title = label("Spellcursor", "title")
+        title.setAttribute(Qt.WA_TransparentForMouseEvents)
+        handle_layout.addWidget(title)
+        grip = label("⠿  Move", "secondary")
+        grip.setAttribute(Qt.WA_TransparentForMouseEvents)
+        handle_layout.addWidget(grip, 0, Qt.AlignRight)
+        layout.addWidget(handle)
+        layout.addWidget(button("Capture screen", self.capture_screen, True))
+        self.count = label("0 collected rows", "secondary")
+        layout.addWidget(self.count)
+        layout.addWidget(button("Review and reading tools", self.show_review))
+        bottom = QHBoxLayout()
+        bottom.addWidget(button("Clear", self.clear))
+        bottom.addWidget(button("Quit", self.close))
+        layout.addLayout(bottom)
+        self.review = ReviewWindow(self)
+        self.review.canvas.crop_changed.connect(self.crop_changed)
+        self.capture.image_ready.connect(self._image_ready)
+        self.capture.cancelled.connect(lambda: self._capture_finished("Capture cancelled"))
+        self.capture.failed.connect(self._capture_finished)
+        self.ocr.recognized.connect(self.recognized)
+        self.ocr.failed.connect(self.ocr_failed)
+        self.review.recognize.setEnabled(False)
+
+    def status(self, text):
+        self.review.status.setText(text)
+        self.count.setText(f"{len(self.model.collection)} collected rows · {text}")
+
+    def show_review(self):
+        self.review.show()
+        self.review.raise_()
+
+    def capture_screen(self):
+        if self._capturing:
+            return
+        self._capturing = True
+        self.model.begin_recognition()
+        self.ocr.cancel()
+        self._hidden = [window for window in (self, self.review, self.pinned) if window and window.isVisible()]
+        for window in self._hidden:
+            window.hide()
+        self.capture_timer.start()
+
+    def _request_capture(self):
+        if self._capturing:
+            self.capture.capture()
+
+    def _restore(self):
+        self._capturing = False
+        self.capture_timer.stop()
+        for window in self._hidden:
+            window.show()
+        self._hidden.clear()
+
+    def _capture_finished(self, message):
+        if not self._capturing:
+            return
+        self._restore()
+        self.status(message)
+
+    def _image_ready(self, image):
+        if not self._capturing:
+            return
+        self._restore()
+        self.set_snapshot(image)
+
+    def set_snapshot(self, image):
+        """Image delivery boundary, also used by synthetic fixture tests."""
+        if image.isNull():
+            self.status("Screenshot image is empty")
+            return
+        self.capture_id = uuid.uuid4().hex
+        self.review.canvas.set_image(image)
+        # Equal-sized captures still invalidate previous recognition.
+        self.crop_changed(self.review.canvas.crop)
+        self.show_review()
+        self.status("Frozen snapshot · select a region")
+
+    def crop_changed(self, crop):
+        self.model.begin_recognition()
+        self.ocr.cancel()
+        self.model.set_recognized_rows(())
+        self.review.rows.clear()
+        self.review.recognize.setEnabled(crop is not None)
+        self._updating = True
+        image = self.review.canvas.image
+        values = (crop.x, crop.y, crop.width, crop.height) if crop else (0, 0, 0, 0)
+        for (name, field), value in zip(self.review.coordinates.items(), values):
+            dimension = image.width() if name in ("Left", "Width") else image.height()
+            field.setMaximum(max(0, dimension - 1 if name in ("Left", "Top") else dimension))
+            field.setValue(value)
+            field.setEnabled(not image.isNull())
+        self._updating = False
+
+    def numeric_crop(self):
+        if self._updating or self.review.canvas.image.isNull():
+            return
+        x, y, width, height = (field.value() for field in self.review.coordinates.values())
+        image = self.review.canvas.image
+        self.review.canvas.set_crop(PixelRect(x, y, max(1, min(width, image.width()-x)), max(1, min(height, image.height()-y))))
+
+    def recognize(self):
+        canvas = self.review.canvas
+        if canvas.crop is None:
+            return
+        generation = self.model.begin_recognition()
+        self.review.rows.clear()
+        self.model.set_recognized_rows(())
+        self.status("Recognizing selected pixels…")
+        self.ocr.recognize(canvas.selected_image(), self.capture_id, canvas.crop, generation)
+
+    def recognized(self, generation, rows):
+        if not self.model.accept_recognition(generation, rows):
+            return
+        self.review.rows.clear()
+        for row in rows:
+            self.review.rows.addItem(row.text)
+            r = row.source_bounds
+            self.review.rows.item(self.review.rows.count()-1).setToolTip(f"Source pixels: {r.x}, {r.y} · {r.width} × {r.height}")
+        self._row_anchor = 0
+        self.status(f"{len(rows)} recognized rows · review before copying")
+
+    def ocr_failed(self, generation, message):
+        if generation == self.model.generation:
+            self.status(message)
+
+    def rows_selected(self):
+        rows = self.review.rows
+        indices = sorted(rows.row(item) for item in rows.selectedItems())
+        self.model.set_recognized_rows(self.model.recognized_rows)
+        for index in indices:
+            self.model.select_row(index, toggle=True)
+        if len(indices) == 1:
+            self._row_anchor = indices[0]
+        self.review.canvas.row_bounds = [self.model.recognized_rows[i].source_bounds for i in indices]
+        self.review.canvas.update()
+
+    def toggle_row(self):
+        item = self.review.rows.currentItem()
+        if item:
+            item.setSelected(not item.isSelected())
+
+    def extend_rows(self):
+        rows = self.review.rows
+        current = rows.currentRow()
+        if current < 0:
+            return
+        start, end = sorted((self._row_anchor, current))
+        rows.blockSignals(True)
+        rows.clearSelection()
+        for index in range(start, end+1):
+            rows.item(index).setSelected(True)
+        rows.blockSignals(False)
+        self.rows_selected()
+
+    def allow_collection_change(self):
+        if self.model.edited_text is None:
+            return True
+        answer = QMessageBox.question(self.review, "Discard reviewed edits?",
+            "Changing collected rows replaces your edited export text. Discard edits and continue?",
+            QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+        if answer != QMessageBox.Discard:
+            return False
+        self.model.discard_edits()
+        return True
+
+    def add_selected(self):
+        if not self.model.selected_indices or not self.allow_collection_change():
+            return
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.WriteOnly)
+        self.review.canvas.selected_image().save(buffer, "PNG")
+        self.model.add_selected(bytes(data))
+        self.refresh_collection()
+
+    def remove_entries(self):
+        indices = [self.review.entries.row(item) for item in self.review.entries.selectedItems()]
+        if indices and self.allow_collection_change():
+            self.model.remove_entries(indices)
+            self.refresh_collection()
+
+    def refresh_collection(self):
+        self.review.entries.clear()
+        for index, entry in enumerate(self.model.collection):
+            self.review.entries.addItem(f"{index+1}. {entry.row.text}")
+        self._updating = True
+        self.review.editor.setPlainText(self.model.export_text())
+        self._updating = False
+        self.review.edited.setText("Edits apply to text and HTML export.")
+        self.status("Collection ready")
+
+    def edit_text(self):
+        if not self._updating:
+            self.model.set_edited_text(self.review.editor.toPlainText())
+            self.review.edited.setText("Edited export · collection changes require discarding these edits.")
+
+    def replace_edits(self):
+        self.model.discard_edits()
+        self.refresh_collection()
+
+    def copy_text(self):
+        QApplication.clipboard().setText(self.model.export_text())
+        self.status("Text copied")
+
+    def copy_html(self):
+        mime = QMimeData()
+        mime.setText(self.model.export_text())
+        mime.setHtml(self.model.export_html())
+        QApplication.clipboard().setMimeData(mime)
+        self.status("HTML copied")
+
+    def copy_image(self):
+        image = self.review.canvas.selected_image()
+        if not image.isNull():
+            QApplication.clipboard().setImage(image)
+            self.status("Current source crop copied")
+
+    def pin_crop(self):
+        image = self.review.canvas.selected_image()
+        if image.isNull():
+            return
+        self.close_pin()
+        self.pinned = QWidget()
+        self.pinned.setWindowTitle("Spellcursor · Pinned source crop")
+        self.pinned.setWindowFlag(Qt.WindowStaysOnTopHint)
+        layout = QVBoxLayout(self.pinned)
+        layout.addWidget(label("Pinned source crop · frozen", "secondary"))
+        display = QLabel()
+        display.setPixmap(QPixmap.fromImage(image))
+        scroll = QScrollArea()
+        scroll.setWidget(display)
+        layout.addWidget(scroll)
+        layout.addWidget(button("Close pinned crop", self.close_pin))
+        self.pinned.resize(min(640, image.width()+40), min(480, image.height()+100))
+        self.pinned.show()
+        # Closing via the window manager must release the retained crop too.
+        self.pinned.closeEvent = lambda event: self._pin_closed(event)
+
+    def _pin_closed(self, event):
+        pinned, self.pinned = self.pinned, None
+        if pinned:
+            if pinned in self._hidden:
+                self._hidden.remove(pinned)
+            pinned.deleteLater()
+        event.accept()
+
+    def close_pin(self):
+        if self.pinned:
+            self.pinned.close()
+
+    def clear(self):
+        self.capture_timer.stop()
+        self._restore()
+        self.capture.cancel()
+        self.ocr.cancel()
+        self.model.clear()
+        self.capture_id = ""
+        self.close_pin()
+        self.review.canvas.set_image(QImage())
+        self.review.rows.clear()
+        self.refresh_collection()
+        self.status("Cleared · ready to capture")
+
+    def closeEvent(self, event):
+        self.clear()
+        self.review.close()
+        event.accept()
+        QApplication.instance().quit()
+
+
+def main():
+    if "--version" in sys.argv:
+        print("Spellcursor 0.1.0")
+        return 0
+    application = QApplication.instance() or QApplication(sys.argv)
+    application.setApplicationName("Spellcursor")
+    apply_theme(application)
+    controller = SpellcursorController()
+    controller.show()
+    return application.exec()

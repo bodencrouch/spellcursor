@@ -47,6 +47,22 @@ def make_window():
     return window
 
 
+def test_compact_dial_expands_and_drag_activates_capture():
+    window = SpellcursorController(Capture(), Ocr())
+    window.show()
+    APP.processEvents()
+    assert window.size().width() == 86
+    dial = window.dial
+    QTest.mouseClick(dial, Qt.LeftButton, pos=dial.rect().center())
+    assert window.size().width() == 232
+    QTest.mousePress(dial, Qt.LeftButton, pos=dial.rect().center())
+    QTest.mouseMove(dial, QPoint(dial.rect().center().x() + 24, dial.rect().center().y()))
+    QTest.mouseRelease(dial, Qt.LeftButton, pos=QPoint(dial.rect().center().x() + 24, dial.rect().center().y()))
+    QTest.qWait(220)
+    assert window.capture.calls == 1
+    dispose(window)
+
+
 def dispose(window):
     window.clear()
     window.review.hide()

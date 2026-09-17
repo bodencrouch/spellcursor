@@ -2,7 +2,7 @@
 import sys
 import uuid
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QMimeData, QTimer, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QFont, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QScrollArea,
     QSpinBox, QSplitter, QTextEdit, QVBoxLayout, QWidget)
@@ -10,7 +10,7 @@ from .capture import PortalCapture
 from .model import SpellcursorModel, PixelRect
 from .ocr import TesseractOcr
 from .theme import apply_theme
-from .widgets import MoveHandle, RowList, SnapshotCanvas
+from .widgets import SpellcursorDial, MoveHandle, RowList, SnapshotCanvas
 
 
 def button(text, action, primary=False):
@@ -172,29 +172,18 @@ class SpellcursorController(QWidget):
         self._row_anchor = 0
         self.capture_timer = QTimer(self, singleShot=True, interval=180)
         self.capture_timer.timeout.connect(self._request_capture)
-        self.setWindowTitle("Spellcursor")
-        self.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self.resize(320, 230)
+        self.setWindowTitle("Spellcursor quick access")
+        self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setStyleSheet("background: transparent;")
+        self.setFixedSize(86, 86)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 16)
-        handle = MoveHandle()
-        handle.setAccessibleName("Move Spellcursor window")
-        handle_layout = QHBoxLayout(handle)
-        title = label("Spellcursor", "title")
-        title.setAttribute(Qt.WA_TransparentForMouseEvents)
-        handle_layout.addWidget(title)
-        grip = label("⠿  Move", "secondary")
-        grip.setAttribute(Qt.WA_TransparentForMouseEvents)
-        handle_layout.addWidget(grip, 0, Qt.AlignRight)
-        layout.addWidget(handle)
-        layout.addWidget(button("Capture screen", self.capture_screen, True))
-        self.count = label("0 collected rows", "secondary")
-        layout.addWidget(self.count)
-        layout.addWidget(button("Review and reading tools", self.show_review))
-        bottom = QHBoxLayout()
-        bottom.addWidget(button("Clear", self.clear))
-        bottom.addWidget(button("Quit", self.close))
-        layout.addLayout(bottom)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.dial = SpellcursorDial()
+        self.dial.setStyleSheet("background: transparent;")
+        self.dial.action.connect(self.dial_action)
+        self.dial.expanded_changed.connect(self.resize_dial)
+        layout.addWidget(self.dial)
         self.review = ReviewWindow(self)
         self.review.canvas.crop_changed.connect(self.crop_changed)
         self.capture.image_ready.connect(self._image_ready)
@@ -206,7 +195,21 @@ class SpellcursorController(QWidget):
 
     def status(self, text):
         self.review.status.setText(text)
-        self.count.setText(f"{len(self.model.collection)} collected rows · {text}")
+        self.dial.collection_count = len(self.model.collection)
+        self.dial.setToolTip(f"Spellcursor quick-access dial. {len(self.model.collection)} collected rows. {text}")
+        self.dial.update()
+
+    def resize_dial(self, expanded):
+        size = 232 if expanded else 86
+        self.setFixedSize(size, size)
+
+    def dial_action(self, action):
+        if action == "capture":
+            self.capture_screen()
+        elif action == "review":
+            self.show_review()
+        else:
+            self.clear()
 
     def show_review(self):
         self.review.show()
@@ -451,13 +454,65 @@ class SpellcursorController(QWidget):
         QApplication.instance().quit()
 
 
+def self_test(application):
+    """Exercise bundled Qt, controller, Tesseract, and clipboard without user data."""
+    image = QImage(900, 180, QImage.Format_RGB32)
+    image.fill(Qt.white)
+    painter = QPainter(image)
+    painter.setPen(Qt.black)
+    painter.setFont(QFont("Sans", 32))
+    painter.drawText(40, 105, "Spellcursor diagnostic text 314159")
+    painter.end()
+    application.clipboard().clear()
+    controller = SpellcursorController()
+    controller.set_snapshot(image)
+    controller.review.hide()
+    deadline = QTimer(controller, singleShot=True, interval=20_000)
+    done = False
+
+    def exit_test(ok, detail):
+        nonlocal done
+        if done:
+            return
+        done = True
+        deadline.stop()
+        controller.clear()
+        print(f"Spellcursor self-test: {'PASS' if ok else 'FAIL'}{detail}")
+        QTimer.singleShot(0, lambda: application.exit(0 if ok else 1))
+
+    def finish(generation, rows):
+        if generation != controller.model.generation:
+            return
+        if rows:
+            controller.review.rows.selectAll()
+            controller.add_selected()
+            controller.copy_text()
+        text = application.clipboard().text()
+        exported = controller.model.export_text()
+        ok = bool(exported) and text == exported and "diagnostic text" in text.lower()
+        exit_test(ok, "" if ok else f" (recognized {text!r})")
+
+    controller.ocr.recognized.connect(finish)
+    controller.ocr.failed.connect(lambda _generation, message: exit_test(False, f" ({message})"))
+    deadline.timeout.connect(lambda: exit_test(False, " (20 second timeout)"))
+    deadline.start()
+    controller.recognize()
+    return application.exec()
+
+
 def main():
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("usage: spellcursor [--version | --self-test]\n\n"
+              "  --self-test  test Qt, local OCR, controller flow, and clipboard")
+        return 0
     if "--version" in sys.argv:
         print("Spellcursor 0.1.0")
         return 0
     application = QApplication.instance() or QApplication(sys.argv)
     application.setApplicationName("Spellcursor")
     apply_theme(application)
+    if "--self-test" in sys.argv:
+        return self_test(application)
     controller = SpellcursorController()
     controller.show()
     return application.exec()

@@ -3,7 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QAccessible, QImage
+from PySide6.QtGui import QAccessible, QFont, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QToolButton
 from spellcursor.app import SpellcursorController
@@ -306,13 +306,18 @@ def test_zoom_increases_rendered_source_and_strip_moves_without_pointer():
     dispose(window)
 
 
-def test_fixture_runs_real_ocr_through_review_and_export():
-    from pathlib import Path
+def test_generated_image_runs_real_ocr_through_review_and_export():
     from spellcursor.ocr import TesseractOcr
     import time
     window = SpellcursorController(Capture(), TesseractOcr())
-    fixture = Path(__file__).parents[1] / "artifacts/synthetic-conversation.png"
-    window.set_snapshot(QImage(str(fixture)))
+    image = QImage(1000, 180, QImage.Format_RGB32)
+    image.fill(Qt.white)
+    painter = QPainter(image)
+    painter.setPen(Qt.black)
+    painter.setFont(QFont("DejaVu Sans", 32))
+    painter.drawText(40, 105, "Please bring notes to the meeting")
+    painter.end()
+    window.set_snapshot(image)
     window.recognize()
     deadline = time.monotonic() + 10
     while not window.model.recognized_rows and time.monotonic() < deadline:

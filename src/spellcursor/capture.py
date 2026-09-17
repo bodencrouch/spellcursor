@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+import weakref
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -15,15 +16,29 @@ from PySide6.QtGui import QImage, QImageReader
 class _PortalRequest(QObject):
     def __init__(self, owner, path: str, timeout_ms: int) -> None:
         super().__init__(owner)
-        self.owner = owner
+        self._owner = weakref.ref(owner)
         self.path = path
         self.watcher = None
         self.timer = QTimer(self, singleShot=True, interval=timeout_ms)
-        self.timer.timeout.connect(lambda: owner._timed_out(self))
+        self.timer.timeout.connect(self.timed_out)
+
+    @Slot()
+    def timed_out(self) -> None:
+        owner = self._owner()
+        if owner is not None:
+            owner._timed_out(self)
+
+    @Slot(QDBusPendingCallWatcher)
+    def watcher_finished(self, watcher) -> None:
+        owner = self._owner()
+        if owner is not None:
+            owner._call_finished(self, watcher)
 
     @Slot("uint", "QVariantMap")
     def response(self, code: int, results: dict) -> None:
-        self.owner._response(self, code, results)
+        owner = self._owner()
+        if owner is not None:
+            owner._response(self, code, results)
 
 
 class PortalCapture(QObject):
@@ -57,7 +72,7 @@ class PortalCapture(QObject):
             "Screenshot", [parent_window, {"handle_token": token, "interactive": True}],
         )
         operation.watcher = QDBusPendingCallWatcher(call, operation)
-        operation.watcher.finished.connect(lambda watcher, op=operation: self._call_finished(op, watcher))
+        operation.watcher.finished.connect(operation.watcher_finished)
         operation.timer.start()
 
     def cancel(self) -> None:

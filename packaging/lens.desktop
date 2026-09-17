@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lens
+Comment=Select, recognize, and copy visible screen content
+Exec=lens
+Icon=lens
+Categories=Utility;Accessibility;
+Terminal=false

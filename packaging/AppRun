@@ -1,0 +1,5 @@
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/lib/lens/_internal:$PATH"
+export TESSDATA_PREFIX="$HERE/usr/lib/lens/_internal/tessdata"
+exec "$HERE/usr/lib/lens/lens" "$@"

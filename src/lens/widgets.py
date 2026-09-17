@@ -1,10 +1,7 @@
 """Native snapshot selection in physical source-image pixels."""
-import math
-
-from PySide6.QtCore import (Property, QEasingCurve, QPropertyAnimation, QPointF,
-                            QRectF, QSize, Qt, Signal)
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
-from PySide6.QtWidgets import QWidget, QListWidget
+from PySide6.QtWidgets import QLabel, QWidget, QListWidget
 from .model import PixelRect
 
 
@@ -171,141 +168,22 @@ class RowList(QListWidget):
         super().keyPressEvent(event)
 
 
-class MoveHandle(QWidget):
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self.window().windowHandle():
-            self.window().windowHandle().startSystemMove()
-
-
-class LensDial(QWidget):
-    """CPU-painted compact controller; interaction expands only when requested."""
-    action = Signal(str)
-    expanded_changed = Signal(bool)
+class MoveHandle(QLabel):
+    """Hand the initiating press directly to the desktop compositor."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self._reveal = 0.0
-        self._expanded = False
-        self._press = None
-        self._dragging = False
-        self.collection_count = 0
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setAccessibleName("Lens quick-access dial")
-        self.setToolTip("Click to open actions. Drag over content and release to capture a snapshot. Enter captures; Escape collapses.")
-        self.animation = QPropertyAnimation(self, b"reveal", self)
-        self.animation.setDuration(170)
-        self.animation.setEasingCurve(QEasingCurve.OutCubic)
-
-    def sizeHint(self):
-        return QSize(232, 232)
-
-    def get_reveal(self):
-        return self._reveal
-
-    def set_reveal(self, value):
-        self._reveal = float(value)
-        self.update()
-
-    reveal = Property(float, get_reveal, set_reveal)
-
-    def set_expanded(self, expanded):
-        expanded = bool(expanded)
-        if self._expanded == expanded:
-            return
-        self._expanded = expanded
-        self.animation.stop()
-        self.animation.setStartValue(self._reveal)
-        self.animation.setEndValue(1.0 if expanded else 0.0)
-        self.animation.start()
-        self.expanded_changed.emit(expanded)
-
-    def _center(self):
-        return QPointF(self.width() / 2, self.height() / 2)
-
-    def _action_at(self, point):
-        center = self._center()
-        dx, dy = point.x() - center.x(), point.y() - center.y()
-        radius = math.hypot(dx, dy)
-        if radius < 44 or radius > 112 or self._reveal < .45:
-            return None
-        angle = (math.degrees(math.atan2(dy, dx)) + 450) % 360
-        if angle < 120:
-            return "capture"
-        if angle < 240:
-            return "review"
-        return "clear"
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setRenderHint(QPainter.TextAntialiasing)
-        center = self._center()
-        radius = 31 + self._reveal * 7
-        if self._reveal:
-            alpha = round(215 * self._reveal)
-            for start, name, color in ((-30, "CAPTURE", "#6ED8ED"), (90, "REVIEW", "#365565"), (210, "CLEAR", "#68434C")):
-                painter.setBrush(QColor(color))
-                painter.setPen(QPen(QColor(110, 216, 237, alpha), 1.5))
-                outer = QRectF(center.x() - 108, center.y() - 108, 216, 216)
-                painter.drawPie(outer, start * 16, 100 * 16)
-                angle = math.radians(start + 50)
-                point = QPointF(center.x() + math.cos(angle) * 76, center.y() - math.sin(angle) * 76)
-                painter.setPen(QColor("#EDF5FA"))
-                painter.drawText(QRectF(point.x() - 34, point.y() - 12, 68, 24), Qt.AlignCenter, name)
-        if self._dragging:
-            painter.setPen(QPen(QColor("#6ED8ED"), 3))
-            painter.setBrush(QColor(110, 216, 237, 45))
-            painter.drawEllipse(center, radius + 12, radius + 12)
-        painter.setPen(QPen(QColor("#6ED8ED"), 2))
-        painter.setBrush(QColor("#232D3A"))
-        painter.drawEllipse(center, radius, radius)
-        painter.setPen(QColor("#EDF5FA"))
-        painter.drawText(QRectF(center.x() - 27, center.y() - 18, 54, 26), Qt.AlignCenter, "LENS")
-        if self.collection_count:
-            painter.setBrush(QColor("#6ED8ED"))
-            painter.setPen(Qt.NoPen)
-            painter.drawEllipse(QPointF(center.x() + radius * .67, center.y() - radius * .67), 12, 12)
-            painter.setPen(QColor("#171D26"))
-            painter.drawText(QRectF(center.x() + radius * .67 - 10, center.y() - radius * .67 - 9, 20, 18), Qt.AlignCenter, str(self.collection_count))
-        if self.hasFocus():
-            painter.setPen(QPen(QColor("#F7CD75"), 2, Qt.DashLine))
-            painter.setBrush(Qt.NoBrush)
-            painter.drawEllipse(center, radius + 5, radius + 5)
+        super().__init__("⠿  Move Lens", parent)
+        self.setAccessibleName("Move Lens")
+        self.setToolTip("Drag to move Lens. You can also use the window title bar or desktop window menu.")
+        self.setCursor(Qt.SizeAllCursor)
+        self.setMinimumHeight(36)
+        self.setProperty("moveHandle", True)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.setFocus()
-            self._press = event.position()
-            self._dragging = False
-
-    def mouseMoveEvent(self, event):
-        if self._press and (event.position() - self._press).manhattanLength() > 10:
-            self._dragging = True
-            self.update()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() != Qt.LeftButton or self._press is None:
+            handle = self.window().windowHandle()
+            if handle:
+                handle.startSystemMove()
+            event.accept()
             return
-        dragged = self._dragging
-        self._press = None
-        self._dragging = False
-        selected = self._action_at(event.position())
-        self.update()
-        if dragged:
-            self.set_expanded(False)
-            self.action.emit("capture")
-        elif selected:
-            self.set_expanded(False)
-            self.action.emit(selected)
-        else:
-            self.set_expanded(not self._expanded)
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            self.action.emit("capture")
-        elif event.key() in (Qt.Key_Space, Qt.Key_Select):
-            self.set_expanded(not self._expanded)
-        elif event.key() == Qt.Key_Escape:
-            self.set_expanded(False)
-        else:
-            super().keyPressEvent(event)
+        super().mousePressEvent(event)

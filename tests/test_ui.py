@@ -3,9 +3,9 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QAccessible, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QToolButton
 from spellcursor.app import SpellcursorController
 from spellcursor.model import PixelRect, RecognizedRow
 
@@ -47,19 +47,77 @@ def make_window():
     return window
 
 
-def test_compact_dial_expands_and_drag_activates_capture():
+def test_move_handle_dispatches_native_request_on_press_without_capture(monkeypatch):
     window = SpellcursorController(Capture(), Ocr())
     window.show()
     APP.processEvents()
-    assert window.size().width() == 86
-    dial = window.dial
-    QTest.mouseClick(dial, Qt.LeftButton, pos=dial.rect().center())
-    assert window.size().width() == 232
-    QTest.mousePress(dial, Qt.LeftButton, pos=dial.rect().center())
-    QTest.mouseMove(dial, QPoint(dial.rect().center().x() + 24, dial.rect().center().y()))
-    QTest.mouseRelease(dial, Qt.LeftButton, pos=QPoint(dial.rect().center().x() + 24, dial.rect().center().y()))
+    calls = []
+    monkeypatch.setattr(window.windowHandle(), "startSystemMove", lambda: calls.append("move") or False)
+    grip = window.move_handle
+    assert grip.isVisible() and grip.accessibleName() == "Move Spellcursor"
+    QTest.mousePress(grip, Qt.LeftButton, pos=grip.rect().center())
+    assert calls == ["move"]  # Dispatch only: offscreen cannot prove compositor movement.
+    QTest.mouseMove(grip, grip.rect().center() + QPoint(24, 0))
+    QTest.mouseRelease(grip, Qt.LeftButton, pos=grip.rect().center() + QPoint(24, 0))
+    QTest.qWait(220)
+    assert window.capture.calls == 0 and not window._capturing
+    assert not window.windowFlags() & Qt.FramelessWindowHint
+    dispose(window)
+
+
+def test_controller_native_controls_are_named_focusable_and_keyboard_operable():
+    window = SpellcursorController(Capture(), Ocr())
+    window.show()
+    APP.processEvents()
+    controls = window.findChildren(QPushButton)
+    assert {b.text() for b in controls} == {"Capture screen", "Open snapshot", "Collection (0)", "Clear", "Quit"}
+    for control in controls:
+        interface = QAccessible.queryAccessibleInterface(control)
+        assert interface.role() == QAccessible.Button
+        assert interface.text(QAccessible.Name) == control.text()
+        assert control.focusPolicy() & Qt.TabFocus and control.isVisible()
+    collection = window.collection_button
+    collection.setFocus()
+    QTest.keyClick(collection, Qt.Key_Space)
+    assert window.review.isVisible() and window.review.tabs.currentIndex() == 1
+    click(window, "Open snapshot")
+    assert window.review.tabs.currentIndex() == 0
+    click(window, "Capture screen")
     QTest.qWait(220)
     assert window.capture.calls == 1
+    window.capture.cancelled.emit()
+    dispose(window)
+
+
+def test_snapshot_stages_controls_and_keeps_collection_explicit():
+    window = make_window()
+    review = window.review
+    assert review.tabs.currentIndex() == 0
+    assert not review.recognition_panel.isVisible()
+    assert not review.zoom.isVisible() and not review.coordinates["Left"].isVisible()
+    for toggle, content in ((review.reading_toggle, review.zoom), (review.crop_toggle, review.coordinates["Left"])):
+        assert isinstance(toggle, QToolButton) and toggle.focusPolicy() & Qt.TabFocus
+        QTest.keyClick(toggle, Qt.Key_Space)
+        APP.processEvents()
+        assert toggle.isChecked() and content.isVisible()
+        QTest.keyClick(toggle, Qt.Key_Space)
+        APP.processEvents()
+        assert not content.isVisible()
+    supply_rows(window)
+    assert review.recognition_panel.isVisible() and review.tabs.currentIndex() == 0
+    review.rows.selectAll()
+    click(review, "Add selected")
+    assert review.tabs.currentIndex() == 0
+    assert window.collection_button.text() == "Collection (3)"
+    click(window, "Collection (3)")
+    assert review.tabs.currentIndex() == 1
+    supply_rows(window)
+    assert review.tabs.currentIndex() == 1
+    window.capture_screen()
+    window.capture.image_ready.emit(QImage(800, 600, QImage.Format_RGB32))
+    APP.processEvents()
+    assert review.tabs.currentIndex() == 0 and review.isVisible()
+    assert not review.recognition_panel.isVisible()
     dispose(window)
 
 
@@ -75,6 +133,7 @@ def dispose(window):
 def click(window, text):
     matches = [b for b in window.findChildren(QPushButton) if b.text() == text]
     assert len(matches) == 1
+    assert matches[0].isVisible()
     QTest.mouseClick(matches[0], Qt.LeftButton)
     APP.processEvents()
 
@@ -106,6 +165,7 @@ def test_crop_mouse_resize_numeric_keyboard_and_source_pixels():
     QTest.mouseMove(canvas, QPoint(round(right+30), round(center_y)))
     QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(round(right+30), round(center_y)))
     assert canvas.crop.width > old_width
+    QTest.mouseClick(window.review.crop_toggle, Qt.LeftButton)
     window.review.coordinates["Left"].setValue(50)
     QTest.keyClick(canvas, Qt.Key_Right, Qt.ShiftModifier)
     assert canvas.crop.x == 60
@@ -119,6 +179,7 @@ def test_crop_mouse_resize_numeric_keyboard_and_source_pixels():
     assert window.model.recognized_rows
     QTest.keyClick(canvas, Qt.Key_Right)
     assert not window.model.recognized_rows and window.review.rows.count() == 0
+    assert window.review.recognition_panel.isVisible()  # Keep crop geometry stable during interaction.
     QTest.keyClick(canvas, Qt.Key_Escape)
     assert canvas.crop is None
     dispose(window)
@@ -139,19 +200,23 @@ def test_real_rows_modifiers_duplicates_edit_safety_clipboard(monkeypatch):
     assert len(window.model.collection) == 2
     click(window.review, "Add selected")
     assert len(window.model.collection) == 4
+    click(window, "Collection (4)")
     window.review.entries.item(1).setSelected(True)
     click(window.review, "Remove selected entries")
     assert len(window.model.collection) == 3
     assert sum(entry.row.text == "Repeated" for entry in window.model.collection) == 1
     window.review.editor.setPlainText("Reviewed <script> & text")
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Cancel)
+    click(window, "Open snapshot")
     click(window.review, "Add selected")
     assert window.model.export_text() == "Reviewed <script> & text"
+    window.show_collection()
     click(window.review, "Copy text")
     assert APP.clipboard().text() == "Reviewed <script> & text"
     click(window.review, "Copy HTML")
     assert APP.clipboard().mimeData().html() == "<p>Reviewed &lt;script&gt; &amp; text</p>"
     assert APP.clipboard().mimeData().text() == "Reviewed <script> & text"
+    click(window, "Open snapshot")
     click(window.review, "Copy image")
     copied = APP.clipboard().image()
     assert copied.size() == window.review.canvas.selected_image().size()
@@ -206,7 +271,8 @@ def test_row_buttons_keyboard_narrow_layout_and_pin_close():
     window.review.resize(540, 820)
     APP.processEvents()
     assert window.review.splitter.orientation() == Qt.Vertical
-    for text in ("Copy text", "Copy HTML", "Copy image", "Clear collection"):
+    click(window, "Collection (0)")
+    for text in ("Copy text", "Copy HTML", "Clear collection"):
         control = next(b for b in window.review.findChildren(QPushButton) if b.text() == text)
         assert window.review.rect().contains(control.mapTo(window.review, control.rect().center()))
     window.pin_crop()
@@ -219,6 +285,8 @@ def test_row_buttons_keyboard_narrow_layout_and_pin_close():
 def test_zoom_increases_rendered_source_and_strip_moves_without_pointer():
     window = make_window()
     canvas = window.review.canvas
+    QTest.mouseClick(window.review.reading_toggle, Qt.LeftButton)
+    APP.processEvents()
     fit = canvas.image_rect().width()
     widths = []
     for index in (1, 2, 3):

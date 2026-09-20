@@ -1,0 +1,185 @@
+"""Native local history and explicit selected-snapshot exports."""
+import os
+from pathlib import Path
+import tempfile
+
+from PySide6.QtCore import QMimeData, Qt, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog,
+                              QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+                              QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
+
+from .journal import export_records
+
+SELECTION_SCOPE = 'lens:archive-selection'
+
+
+def save_text(path, text):
+    """Replace only after UTF-8 serialization and a complete private write."""
+    data = text.encode('utf-8')
+    path = Path(path)
+    fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+class ArchiveWindow(QDialog):
+    selection_changed = Signal(object)
+
+    def __init__(self, journal, parent=None):
+        super().__init__(parent)
+        self.journal = journal
+        self.setWindowTitle('Local history')
+        self.resize(720, 520)
+        layout = QVBoxLayout(self)
+        self.filter = QLineEdit()
+        self.filter.setAccessibleName('Filter local history')
+        self.filter.setPlaceholderText('Filter text, author, source or timestamp')
+        layout.addWidget(self.filter)
+        self.records = QListWidget()
+        self.records.setAccessibleName('Stored observations and revisions')
+        self.records.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.records.setWordWrap(True)
+        layout.addWidget(self.records)
+        actions = QHBoxLayout()
+        self.format = QComboBox()
+        self.format.addItems(['TXT', 'HTML', 'CSV', 'JSON'])
+        self.format.setAccessibleName('Selected export format')
+        actions.addWidget(self.format)
+        self.copy_button = QPushButton('Copy selected')
+        self.save_button = QPushButton('Save selected…')
+        actions.addWidget(self.copy_button)
+        actions.addWidget(self.save_button)
+        layout.addLayout(actions)
+        archive_actions = QHBoxLayout()
+        for label, callback in [('Export full archive…', self.export_archive),
+                                ('Import archive…', self.import_archive),
+                                ('Back up database…', self.backup_database)]:
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            archive_actions.addWidget(button)
+        layout.addLayout(archive_actions)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setAccessibleName('Archive status')
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        layout.addWidget(self.status)
+        self.filter.textChanged.connect(self.refresh)
+        self.records.itemSelectionChanged.connect(self._selection_changed)
+        self.copy_button.clicked.connect(lambda: self.copy_selected(self.format.currentText()))
+        self.save_button.clicked.connect(self.save_selected)
+        self.refresh()
+
+    def refresh(self, *_):
+        try:
+            observations = self.journal.observations()
+            selected = set(self.journal.selected(SELECTION_SCOPE))
+            query = self.filter.text().casefold()
+            self.records.blockSignals(True)
+            try:
+                self.records.clear()
+                for record in observations:
+                    if query and query not in '\n'.join(record.values()).casefold():
+                        continue
+                    label = (f"{record['text']}\nAuthor: {record['author']} | Source time: {record['source_time']}\n"
+                             f"Observed: {record['observed_at']} | Source: {record['source']} | Identity: {record['identity']}\n"
+                             f"Scope: {record['scope']} | Message: {record['message_id']} | Version: {record['version_id']}")
+                    item = QListWidgetItem(label, self.records)
+                    item.setData(Qt.UserRole, dict(record))
+                    item.setSelected(record['version_id'] in selected)
+            finally:
+                self.records.blockSignals(False)
+            self._update_status()
+        except Exception as error:
+            self.status.setText(f'Could not refresh history: {error}')
+
+    def _selected_records(self):
+        return [self.records.item(index).data(Qt.UserRole)
+                for index in range(self.records.count()) if self.records.item(index).isSelected()]
+
+    def _update_status(self):
+        count = len(self._selected_records())
+        self.copy_button.setEnabled(bool(count))
+        self.save_button.setEnabled(bool(count))
+        self.status.setText(f'{self.records.count()} observations shown; {count} selected.'
+                            if self.records.count() else 'No matching observations.' if self.filter.text() else 'No observations stored yet.')
+
+    def _selection_changed(self):
+        ids = [record['version_id'] for record in self._selected_records()]
+        try:
+            self.journal.set_selected(SELECTION_SCOPE, ids)
+            self._update_status()
+            self.selection_changed.emit(ids)
+        except Exception as error:
+            self.status.setText(f'Could not preserve selection: {error}')
+
+    def export_selected(self, format):
+        return export_records(self._selected_records(), format)
+
+    def copy_selected(self, format='txt'):
+        try:
+            data = self.export_selected(format)
+            mime = QMimeData()
+            mime.setText(self.export_selected('txt') if format.lower() == 'html' else data)
+            if format.lower() == 'html':
+                mime.setHtml(data)
+            QApplication.clipboard().setMimeData(mime)
+            self.status.setText(f'Copied {len(self._selected_records())} selected observations.')
+            return True
+        except Exception as error:
+            self.status.setText(f'Copy failed: {error}')
+            return False
+
+    def _save(self, title, filename, format, serialize):
+        path, _ = QFileDialog.getSaveFileName(self, title, filename, f'{format.upper()} files (*.{format})')
+        if path:
+            try:
+                if Path(path).resolve() == self.journal.path.resolve() or (Path(path).exists() and os.path.samefile(path, self.journal.path)):
+                    raise ValueError('Choose a file other than the live journal database')
+                save_text(path, serialize())
+                self.status.setText(f'Saved {path}')
+            except Exception as error:
+                self.status.setText(f'Save failed: {error}')
+
+    def save_selected(self):
+        format = self.format.currentText().lower()
+        self._save('Save selected observations', f'selected.{format}', format,
+                   lambda: self.export_selected(format))
+
+    def export_archive(self):
+        self._save('Export full archive', 'archive.json', 'json',
+                   lambda: export_records(self.journal.observations(), 'json'))
+
+    def import_data(self, data):
+        try:
+            count = self.journal.import_json(data)
+            self.refresh()
+            self.status.setText(f'Imported {count} observations.')
+            return True
+        except Exception as error:
+            self.status.setText(f'Import failed; existing observations preserved: {error}')
+            return False
+
+    def import_archive(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Import archive', '', 'JSON archives (*.json)')
+        if path:
+            try:
+                self.import_data(Path(path).read_text(encoding='utf-8'))
+            except Exception as error:
+                self.status.setText(f'Import failed; existing observations preserved: {error}')
+
+    def backup_database(self):
+        path, _ = QFileDialog.getSaveFileName(self, 'Back up database', 'archive.sqlite', 'SQLite databases (*.sqlite)')
+        if path:
+            try:
+                self.journal.backup(path)
+                self.status.setText(f'Backed up database to {path}')
+            except Exception as error:
+                self.status.setText(f'Backup failed: {error}')

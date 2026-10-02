@@ -19,13 +19,13 @@ For source use, install Python 3.11+, PySide6, PyGObject/AT-SPI, Tesseract and E
 
 ## Selection and history
 
-Click or right-click the circle for **Start Discord capture + backup**. The same controls are available from Lens in the KDE system tray, including **Select messages** to focus keyboard selection. Capture starts disabled on first use; an enabled capture resumes next time Lens opens. Only exposed messages in the foreground Discord conversation are read. Lens continues reading while its own selection surface has focus.
+Right-click the circle for **Start Discord capture + backup**. The same controls are available from Lens in the KDE system tray, including **Select messages** to focus keyboard selection. Capture starts disabled on first use; an enabled capture resumes next time Lens opens. Only exposed messages in the foreground Discord conversation are read. Lens continues reading while its own selection surface has focus.
 
 - Drag the circle onto a message to select it. Drag a selection's top or bottom handle to preview and extend that run. The catch tolerates small pointer movements outside a message. Pull away and drop to unwrap; Escape or switching apps cancels an unfinished drag.
 - Ctrl+click toggles a message; Shift+click selects a range; Ctrl+Shift adds a range. These actions apply while Lens selection mode is active.
 - Arrow keys and Home/End move selection; Ctrl+arrows move focus; Space selects; Ctrl+A selects known observed rows; Ctrl+C copies selected text.
 - Escape clears the selection and returns clicks through the overlay to Discord. Right-click a border for **Select messages**, exports, history, pause and reduced motion.
-- **Magnify** opens larger accessible text beside the selection; **Reading focus** dims other visible messages. Focus a selection edge and use Up/Down to resize with the keyboard.
+- **Magnify** enlarges captured text inside the glowing wrap; **Reading focus** dims other visible messages. Focus a selection edge and use Up/Down to resize with the keyboard.
 - **Export selected** writes TXT, escaped HTML, CSV or JSON. JSON retains all captured metadata. The history window can export individual observed versions, import a Lens JSON archive or make a consistent SQLite backup.
 - **Capture a frozen snapshot** offers local OCR, crop copying, zoom and a reading focus strip when an app does not expose accessible messages. The snapshot collection is separate from the durable message history.
 
@@ -48,3 +48,5 @@ Focus changes, disabled accessibility, source layout changes, permissions and st
 Windows, macOS, GNOME, WhatsApp, Facebook Messenger and Matrix support remain roadmap items. Their accessible identities, screen coordinates and capture permissions must be verified before claiming compatibility.
 
 The matching interaction study is in `prototypes/message-wrap/`. Serve that directory locally and run `node prototypes/message-wrap/selection-check.cjs` for its selection and journal checks. Its sidebar is a test workbench; the native companion stays collapsed on the desktop.
+
+The prototype and desktop overlay load the same `src/lens/assets/wrap.json` appearance contract: resting diameter, wrap radius, colors, acquisition/release margins, toolbar dimensions and animation timings. Magnify overlays captured text inside the wrap in both versions; it does not change the source app’s layout. Browser and software Qt rasterization can produce small differences in glow and fractional pixel rounding.

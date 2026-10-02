@@ -143,3 +143,112 @@ def test_free_drop_and_interrupted_drag_restore_expected_state():
     QTest.mouseRelease(w, Qt.LeftButton, pos=outside)
     assert w.selected_ids == ()
     w.close()
+
+
+def test_border_press_morph_origin_and_active_run():
+    w, _, _ = canvas()
+    w.set_selected(['1', '3'])
+    w._focus = 3
+    assert w.active_run() == [3]
+    edge = next(h[0] for h in w.edge_handles() if h[1] == 3 and h[3] == 'end')
+    QTest.mousePress(w, Qt.LeftButton, pos=edge.center().toPoint())
+    assert w._preview == w.run_rect([3])
+    w._cancel()
+    w.close()
+
+
+def test_edge_resize_preserves_anchor_and_keyboard_cursor():
+    w, _, _ = canvas()
+    click(w, 1)
+    click(w, 2, Qt.ShiftModifier)
+    w.resize_run(1, 2, 'end', 3)
+    assert w._anchor == '1' and w._focus == 3
+    w.resize_run(1, 3, 'start', 0, move_cursor=False)
+    assert w._anchor == '1' and w._focus == 3
+    assert w.selected_ids == ('0', '1', '2', '3')
+    w.close()
+
+
+def test_actual_drag_replaces_with_modifiers_and_cancel_restores_cursor():
+    w, _, targets = canvas()
+    click(w, 1)
+    click(w, 3, Qt.ControlModifier)
+    before = (w._focus, w._anchor, QPointF(w.handle_position))
+    QTest.mousePress(w, Qt.LeftButton, Qt.ControlModifier | Qt.ShiftModifier, w.handle_rect().center().toPoint())
+    end = w.screen_rect(targets[2]['bounds']).center().toPoint()
+    QTest.mouseMove(w, end)
+    QTest.mouseRelease(w, Qt.LeftButton, Qt.ControlModifier | Qt.ShiftModifier, end)
+    assert w.selected_ids == ('2',)
+    click(w, 3)
+    before = (w._focus, w._anchor, QPointF(w.handle_position))
+    QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
+    QTest.mouseMove(w, w.screen_rect(targets[0]['bounds']).center().toPoint())
+    w._focus, w._anchor, w.handle_position = 0, '0', QPointF(80, 80)
+    w._cancel()
+    assert (w._focus, w._anchor, w.handle_position) == before
+    w.close()
+
+
+def test_free_pointer_moves_immediately_and_edge_has_no_catch():
+    w, _, targets = canvas()
+    w.reduced_motion = False
+    QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
+    QTest.mouseMove(w, QPointF(390, 390).toPoint())
+    assert w._preview.center() == QPointF(390, 390)
+    w._cancel()
+    w.set_selected(['1'])
+    edge = next(h[0] for h in w.edge_handles() if h[3] == 'end')
+    QTest.mousePress(w, Qt.LeftButton, pos=edge.center().toPoint())
+    QTest.mouseMove(w, w.screen_rect(targets[2]['bounds']).center().toPoint())
+    assert w._feedback_kind != 'catch'
+    w._cancel()
+    w.close()
+
+
+def test_committed_selection_morphs_from_circle_and_reselection_pulses():
+    w, _, targets = canvas()
+    w.reduced_motion = False
+    click(w, 2)
+    assert w.active_rect() == w.handle_rect()
+    assert w.animation.endValue() == w.run_rect([2])
+    w.animation.setCurrentTime(95)
+    assert w._glyph_alpha == 0 and 0 < w._background_alpha < 255
+    assert 14 < w._radius < 23
+    w.animation.setCurrentTime(190)
+    assert w.active_rect() == w.run_rect([2])
+    assert w._radius == 14 and w._background_alpha == 0
+    w.feedback.setCurrentTime(360)
+    click(w, 2)
+    assert w.feedback.state() == QAbstractAnimation.Running
+    assert w._feedback_kind == 'closure'
+    QTest.mousePress(w, Qt.LeftButton, pos=w.run_rect([2]).bottomLeft().toPoint())
+    assert w._preview == w.run_rect([2])
+    w._cancel()
+    w.close()
+
+
+def test_pointer_edge_updates_cursor_without_changing_anchor():
+    w, _, targets = canvas()
+    click(w, 1)
+    click(w, 2, Qt.ShiftModifier)
+    edge = next(h[0] for h in w.edge_handles() if h[3] == 'end')
+    QTest.mousePress(w, Qt.LeftButton, pos=edge.center().toPoint())
+    QTest.mouseMove(w, w.screen_rect(targets[4]['bounds']).center().toPoint())
+    assert w._focus == 4 and w._anchor == '1'
+    assert w.selected_ids == ('1', '2')
+    w._cancel()
+    assert w._focus == 2 and w._anchor == '1'
+    w.close()
+
+
+def test_active_handles_follow_committed_morph():
+    w, _, _ = canvas()
+    w.reduced_motion=False
+    click(w,2)
+    w.animation.setCurrentTime(95)
+    rect=w.active_rect()
+    start,end=w.edge_handles()
+    assert start[0].center().x()==rect.center().x()
+    assert start[0].center().y()==rect.top()
+    assert end[0].center().y()==rect.bottom()
+    w.close()

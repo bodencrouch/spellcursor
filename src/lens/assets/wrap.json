@@ -18,7 +18,12 @@
   "buttonActive": "#465f51",
   "text": "#e5e9e9",
   "morphMs": 190,
-  "morphCurve": [0.2, 0.8, 0.2, 1],
+  "morphCurve": [
+    0.2,
+    0.8,
+    0.2,
+    1
+  ],
   "catchMs": 220,
   "catchScale": 0.986,
   "closureMs": 360,
@@ -34,5 +39,6 @@
   "buttonPaddingY": 4,
   "acquirePx": 3,
   "releasePx": 30,
-  "readingOpacity": 0.22
+  "readingOpacity": 0.22,
+  "fontFamily": "Noto Sans"
 }

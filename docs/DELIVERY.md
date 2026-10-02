@@ -82,3 +82,25 @@ currently exposes settings, not message rows. The earlier seven-message live
 capture and compositor interaction evidence remains separately dated above.
 Native visual evidence is in `evidence/native-wrap.png`; current prototype
 browser evidence is in `evidence/prototype-wrap.jpg`.
+
+## Prototype parity correction — 2026-10-02
+
+The floating interaction uses one appearance asset, `src/lens/assets/wrap.json`, served directly to the prototype and bundled with the desktop AppImage. The synthetic conversation and prototype workbench are test fixtures, not desktop overlay panels. Both reading tools place captured text inside the wrap rather than altering the source conversation.
+
+Corrected differences include active-run choice, morph origin/radius/dot fade, immediate free dragging, catch/closure timing, drag modifier behavior, edge anchor preservation, compact toolbar sizing/reveal, provisional reading focus, blank-area clearing and stationary circle behavior. The desktop's global workspace stylesheet no longer inflates overlay buttons. Animated native input masks track the moving shape; a free drop keeps its circle at the new resting position.
+
+Verification: 84 native tests passed; Node selection, logical export, persistence and archive checks passed; source and bundled AppImage self-tests passed with software/offscreen rendering. No project lint or typecheck command is configured.
+
+Paired fixture measurements (Noto Sans): prototype action strip 231.36 × 33.05px, native 231 × 33px. For the same 675 × 90px source message, wrap widths both 683px and reading widths both 657px. Magnified wrap heights are 117px in the browser and 118px in Qt due to line-height/pixel rounding. Native glow uses CPU QPainter layers; browser blur and Qt rasterization are not pixel-identical. Native source viewport constraints depend on the bounds supplied by accessibility.
+
+`docs/evidence/prototype-parity-magnify.jpg` is a browser screenshot of synthetic Maya text. `docs/evidence/native-parity-magnify.png` is an offscreen software render of the same native captured-text fixture, not live Discord or compositor drag proof. Its opacity effect was disabled only for QWidget.render after reaching full opacity, because Qt does not render nested opacity effects through that diagnostic path.
+
+Simplification: applied shared provisional selection calculation, one owner for reader visibility and unchanged-document retention; skipped protected-member easing reuse as low value. Preserved browser reader markup and scroll position on geometry updates. Review and installed artifact details follow below.
+
+Review fixes also preserve durable selections on stationary edge clicks, detach Qt readers before deleting cached documents, and expose keyboard focus outlines on selection handles and toolbar buttons. Regression coverage includes deferred document deletion across a Magnify off/on cycle with disjoint selections.
+
+The completed review receipt is `build/review/20261002-100435-52613f0f/review.json` (`status: complete`, `Ready to merge`, no remaining actionable findings). It includes local correctness, maintainability, testing, performance and frontend timing review, an independent Claude peer, and discriminating validators for document lifetime and keyboard focus. The source also verifies that active selection handles follow the border during its morph. Bottom-adjacent source viewport clipping and differences in browser/Qt rasterization remain platform comparison checks; the offscreen fixture does not establish compositor-level pixel equivalence.
+
+Caller follow-up resolved the review advisories: Magnify now preserves at least the original wrap height at the screen bottom (native regression plus matching browser guard), and toolbar fade verification uses a bounded poll with explicit delay/duration assertions. The served browser fetched the shared appearance asset, selected Maya and displayed the Magnify reader inside its wrap. Source-viewport clipping outside this fixture remains a platform comparison limit.
+
+Final AppImage installed at `/home/brunner56/AppImages/lens.appimage`, SHA-256 `244dcaf0b76e4548f8f40015e96b9594cec45da1be5c61d9277339df695fbdfb`. Relaunched through Gear Lever’s registered `lens.desktop` entry; rollback retained at `dist/rollback/lens-2026-10-02-before-parity.appimage`.

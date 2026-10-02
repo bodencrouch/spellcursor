@@ -18,11 +18,15 @@ window.LensAppearanceReady = fetch('wrap.json').then(response => {
   .handle { width:${a.edgeWidth}px;height:${a.edgeHeight}px;left:calc(50% - ${a.edgeWidth/2}px); }
   .handle:after { width:${a.barWidth}px;height:${a.barHeight}px; }
   .tools { background:${a.toolbarBackground};border-color:${a.toolbarBorder};border-radius:${a.toolbarRadius}px;gap:${a.toolbarGap}px;right:${a.toolbarInset}px;bottom:-${a.toolbarBottom}px; }
-  .tools button { font-size:${a.buttonFontPx}px;line-height:${a.buttonLineHeight};padding:${a.buttonPaddingY}px ${a.buttonPaddingX}px; }
+  .tools button { font-family:"${a.fontFamily}",system-ui,sans-serif; font-size:${a.buttonFontPx}px;line-height:${a.buttonLineHeight};padding:${a.buttonPaddingY}px ${a.buttonPaddingX}px; }
   .tools button:hover,.tools button[aria-pressed=true] { background:${a.buttonActive}; }
   .committed .tools { transition:opacity ${a.toolbarFadeMs}ms ${a.toolbarDelayMs}ms; }
   .catch { animation-duration:${a.catchMs}ms; }
   .closure { animation-duration:${a.closureMs}ms; }
+  .wrap-reader { position:absolute;z-index:4;background:#191d20;border-radius:11px;overflow:auto;color:#c8d0d0;font:19px/30.4px "${a.fontFamily}",system-ui,sans-serif;overflow-wrap:anywhere; }
+  .wrap-reader[hidden] { display:none; }
+  .reader-name { font-size:14px;color:${a.text}; }
+  .tools { z-index:6; }
   .focus-mode .message:not(.selected) { opacity:${a.readingOpacity}; }
   `;
   document.head.append(style);

@@ -86,26 +86,43 @@ function visible(id){const node=messages.get(id);if(!node)return false;const r=n
 function renderShelf(){const ids=model.selected;const maxPage=Math.max(0,Math.ceil(ids.length/5)-1);shelfPage=Math.min(shelfPage,maxPage);shelf.innerHTML='<strong>'+ids.length+' selected · '+ids.filter(id=>!visible(id)).length+' offscreen</strong><p>2,000 synthetic messages. IDs are simulated, not Discord identities. Selection stays in this tab’s memory only.</p>'+ids.slice(shelfPage*5,shelfPage*5+5).map(id=>'<div class="shelf-row"><button data-jump="'+id+'">#'+id+' · '+escapeHTML(captured.get(id).author)+'</button><button data-remove="'+id+'" aria-label="Remove synthetic message '+id+'">×</button></div>').join('')+(ids.length>5?'<button data-page="-1" '+(!shelfPage?'disabled':'')+'>Previous</button> '+(shelfPage+1)+' / '+(maxPage+1)+' <button data-page="1" '+(shelfPage===maxPage?'disabled':'')+'>Next</button>':'')+'<div class="exports">'+['txt','json','csv','html'].map(f=>'<button data-export="'+f+'" '+(!ids.length?'disabled':'')+'>Export '+f.toUpperCase()+'</button>').join('')+'</div><div class="virtual-info">'+messages.size+' message nodes mounted. Scroll away to unload them.</div>'}
 
 const stateLabel=document.querySelector('#state'),caption=document.querySelector('#caption'),magButton=document.querySelector('#magnify'),focusButton=document.querySelector('#focus');
-let model={selected:[],anchor:0,cursor:0},drag=null,hover=-1,large=false,reading=false,rest={x:20,y:150},activeRun=[],outlines=[],typeAhead='',typeTime=0;
+let model={selected:[],anchor:0,cursor:0},drag=null,hover=-1,large=false,reading=false,rest={x:20,y:150},activeRun=[],outlines=[],readerNodes=[],typeAhead='',typeTime=0;
 function status(title,text){stateLabel.textContent=title;caption.textContent=text}
 function box(index){const r=messages.get(index).getBoundingClientRect(),c=chat.getBoundingClientRect();return {x:r.left-c.left-5,y:r.top-c.top-4,w:r.width+8,h:r.height+6}}
 function fit(element,run){const a=box(run[0]),b=box(run.at(-1)),v=conversation.getBoundingClientRect(),c=chat.getBoundingClientRect();const bottom=Math.min(b.y+b.h,v.bottom-c.top-45);a.y=Math.max(a.y,v.top-c.top+5);b.h=bottom-b.y;Object.assign(element.style,{left:a.x+'px',top:a.y+'px',width:a.w+'px',height:b.y+b.h-a.y+'px'})}
+function fitReader(element,run,reader){
+ fit(element,run);
+ if(!large||drag){reader.hidden=true;return}
+ reader.hidden=false;
+ const data=run.map(id=>captured.get(id)).filter(Boolean);
+ const markup=data.map(record=>{const header=[record.author,record.time].filter(Boolean).join(' · ');return (header?'<div class="reader-name">'+escapeHTML(header)+'</div>':'')+'<div>'+escapeHTML(record.text).replaceAll('\n','<br>')+'</div>'}).join('<div class="reader-gap"><br></div>');
+ if(reader.innerHTML!==markup)reader.innerHTML=markup;
+ const width=parseFloat(element.style.width),top=parseFloat(element.style.top),left=parseFloat(element.style.left),c=chat.getBoundingClientRect(),v=conversation.getBoundingClientRect();
+ const scrollTop=reader.scrollTop;
+ Object.assign(reader.style,{left:(left+13)+'px',top:(top+13)+'px',width:(width-26)+'px',height:'auto'});
+ const available=Math.max(30,v.bottom-c.top-top-45),height=Math.max(parseFloat(element.style.height),Math.min(reader.scrollHeight+26,available));
+ element.style.height=height+'px';reader.style.height=Math.max(4,height-26)+'px';
+ reader.scrollTop=scrollTop;
+}
 function geometry(){
  const runs=groups(model.selected.filter(visible)),logicalRuns=groups(model.selected);
  activeRun=runs.find(run=>run.includes(model.cursor))||runs.find(run=>run.includes(model.anchor))||runs[0]||[];
  const visibleActive=activeRun;activeRun=logicalRuns.find(run=>run.includes(visibleActive[0]))||[];
- if(visibleActive.length)fit(tool,visibleActive);else Object.assign(tool.style,{left:rest.x+'px',top:rest.y+'px',width:'46px',height:'46px'});
+ while(readerNodes.length<runs.length){const reader=document.createElement('div');reader.className='wrap-reader';reader.setAttribute('role','document');reader.setAttribute('aria-label','Magnified captured message text');reader.tabIndex=0;chat.append(reader);readerNodes.push(reader)}
+ readerNodes.forEach(reader=>reader.hidden=true);
+ if(visibleActive.length)fitReader(tool,visibleActive,readerNodes[runs.indexOf(visibleActive)]);else Object.assign(tool.style,{left:rest.x+'px',top:rest.y+'px',width:appearance.circleSize+'px',height:appearance.circleSize+'px'});
  const extra=runs.filter(run=>run!==visibleActive);
  while(outlines.length>extra.length)outlines.pop().remove();
  extra.forEach((run,i)=>{
   if(!outlines[i]){const el=document.createElement('div');el.className='run-outline';el.setAttribute('aria-label','Additional selected message run');el.innerHTML='<button class="handle start" aria-label="Adjust start of this selection run"></button><button class="handle end" aria-label="Adjust end of this selection run"></button>';chat.append(el);outlines.push(el)}
-  outlines[i].run=logicalRuns.find(logical=>logical.includes(run[0]));fit(outlines[i],run);outlines[i].querySelectorAll('button').forEach(b=>{b.hidden=!!drag});
+  outlines[i].run=logicalRuns.find(logical=>logical.includes(run[0]));fitReader(outlines[i],run,readerNodes[runs.indexOf(run)]);outlines[i].querySelectorAll('button').forEach(b=>{b.hidden=!!drag});
  });
 }
+
 function render(){
  captured=captureSelection(model.selected,records,captured);const bounds=mount();const selected=model.selected;const visibleSelected=selected.some(visible);
  tool.classList.toggle('wrapped',visibleSelected);tool.classList.toggle('committed',visibleSelected&&!drag);tool.classList.toggle('provisional',visibleSelected&&!!drag);
- messages.forEach((m,i)=>{const on=selected.includes(i);m.classList.toggle('selected',on);m.classList.toggle('cursor',i===model.cursor);m.classList.toggle('magnified',large&&on);m.setAttribute('aria-selected',String(on));m.tabIndex=i===model.cursor?0:-1});
+ messages.forEach((m,i)=>{const on=selected.includes(i);m.classList.toggle('selected',on);m.classList.toggle('cursor',i===model.cursor);m.classList.toggle('magnified',false);m.setAttribute('aria-selected',String(on));m.tabIndex=i===model.cursor?0:-1});
  chat.classList.toggle('focus-mode',reading&&selected.length>0);magButton.setAttribute('aria-pressed',String(large));focusButton.setAttribute('aria-pressed',String(reading));measure(bounds);geometry();renderShelf();observeViewport();
 }
 function pulse(name){tool.classList.remove('catch','closure');void tool.offsetWidth;tool.classList.add(name)}
@@ -173,7 +190,7 @@ chat.addEventListener('keydown',e=>{
  if(key===' '||key==='Enter'){e.preventDefault();model=choose(model,model.cursor,{shift:e.shiftKey,toggle:key===' '?(!e.shiftKey||mod):mod});commit();focusCursor();return}
  if(key.length===1&&!mod&&!e.altKey){const now=Date.now();typeAhead=now-typeTime<700?typeAhead+key.toLowerCase():key.toLowerCase();typeTime=now;const order=range(0,records.length-1).map(n=>(model.cursor+1+n)%records.length);const next=order.find(i=>(records[i].author+' '+records[i].text).toLowerCase().includes(typeAhead));if(next!==undefined){e.preventDefault();model={...model,cursor:next};render();focusCursor()}}
 });
-magButton.addEventListener('click',()=>{large=!large;render();status('Locked',large?'Larger text. Boundaries follow selected messages.':'Original text size restored.')});
+magButton.addEventListener('click',()=>{large=!large;render();status('Locked',large?'Larger captured text inside the wrap. Boundaries follow the reading layer.':'Original text size restored.')});
 focusButton.addEventListener('click',()=>{reading=!reading;render();status('Locked',reading?'Reading focus on. Surrounding messages are quietened.':'Reading focus off. Full conversation restored.')});
 document.querySelector('#copy').addEventListener('click',copy);
 document.querySelector('#reset').addEventListener('click',()=>{cancel();model={selected:[],anchor:0,cursor:0};rest={x:20,y:150};clear()});

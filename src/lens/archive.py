@@ -11,12 +11,18 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
 from .journal import export_records
 
 SELECTION_SCOPE = 'lens:archive-selection'
+PAGE_SIZE = 1000
 
 
-def save_text(path, text):
+def save_text(path, text, protected_path=None):
     """Replace only after UTF-8 serialization and a complete private write."""
     data = text.encode('utf-8')
     path = Path(path)
+    if protected_path is not None:
+        protected_path = Path(protected_path)
+        if path.resolve() == protected_path.resolve() or (
+                path.exists() and protected_path.exists() and os.path.samefile(path, protected_path)):
+            raise ValueError('Choose a file other than the live journal database')
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as output:
@@ -35,6 +41,7 @@ class ArchiveWindow(QDialog):
     def __init__(self, journal, parent=None):
         super().__init__(parent)
         self.journal = journal
+        self._saved_ids = set()
         self.setWindowTitle('Local history')
         self.resize(720, 520)
         layout = QVBoxLayout(self)
@@ -47,6 +54,9 @@ class ArchiveWindow(QDialog):
         self.records.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.records.setWordWrap(True)
         layout.addWidget(self.records)
+        self.load_more_button = QPushButton('Load more observations')
+        self.load_more_button.clicked.connect(lambda: self.refresh(append=True))
+        layout.addWidget(self.load_more_button)
         actions = QHBoxLayout()
         self.format = QComboBox()
         self.format.addItems(['TXT', 'HTML', 'CSV', 'JSON'])
@@ -77,17 +87,18 @@ class ArchiveWindow(QDialog):
         self.save_button.clicked.connect(self.save_selected)
         self.refresh()
 
-    def refresh(self, *_):
+    def refresh(self, *_, append=False):
         try:
-            observations = self.journal.observations()
+            observations = self.journal.observations(
+                query=self.filter.text(), limit=PAGE_SIZE + 1,
+                offset=self.records.count() if append else 0)
             selected = set(self.journal.selected(SELECTION_SCOPE))
-            query = self.filter.text().casefold()
+            self._saved_ids = selected
             self.records.blockSignals(True)
             try:
-                self.records.clear()
-                for record in observations:
-                    if query and query not in '\n'.join(record.values()).casefold():
-                        continue
+                if not append:
+                    self.records.clear()
+                for record in observations[:PAGE_SIZE]:
                     label = (f"{record['text']}\nAuthor: {record['author']} | Source time: {record['source_time']}\n"
                              f"Observed: {record['observed_at']} | Source: {record['source']} | Identity: {record['identity']}\n"
                              f"Scope: {record['scope']} | Message: {record['message_id']} | Version: {record['version_id']}")
@@ -96,29 +107,51 @@ class ArchiveWindow(QDialog):
                     item.setSelected(record['version_id'] in selected)
             finally:
                 self.records.blockSignals(False)
+            self.load_more_button.setEnabled(len(observations) > PAGE_SIZE)
             self._update_status()
         except Exception as error:
             self.status.setText(f'Could not refresh history: {error}')
 
-    def _selected_records(self):
+    def _visible_selected_records(self):
         return [self.records.item(index).data(Qt.UserRole)
                 for index in range(self.records.count()) if self.records.item(index).isSelected()]
 
+    def _selected_records(self):
+        return self.journal.versions(self.journal.selected(SELECTION_SCOPE))
+
     def _update_status(self):
-        count = len(self._selected_records())
+        count = len(self.journal.selected(SELECTION_SCOPE))
+        visible = len(self._visible_selected_records())
         self.copy_button.setEnabled(bool(count))
         self.save_button.setEnabled(bool(count))
-        self.status.setText(f'{self.records.count()} observations shown; {count} selected.'
-                            if self.records.count() else 'No matching observations.' if self.filter.text() else 'No observations stored yet.')
+        if self.records.count():
+            text = f'{self.records.count()} observations shown; {count} selected ({count-visible} hidden).'
+        elif self.filter.text():
+            text = f'No matching observations; {count} selected in history.'
+        else:
+            text = 'No observations stored yet.'
+        self.status.setText(text)
 
     def _selection_changed(self):
-        ids = [record['version_id'] for record in self._selected_records()]
+        ids = [record['version_id'] for record in self._visible_selected_records()]
         try:
+            visible = {self.records.item(index).data(Qt.UserRole)['version_id']
+                       for index in range(self.records.count())}
+            ids = [version_id for version_id in self.journal.selected(SELECTION_SCOPE)
+                   if version_id not in visible] + ids
             self.journal.set_selected(SELECTION_SCOPE, ids)
+            self._saved_ids = set(ids)
             self._update_status()
             self.selection_changed.emit(ids)
         except Exception as error:
-            self.status.setText(f'Could not preserve selection: {error}')
+            self.records.blockSignals(True)
+            try:
+                for index in range(self.records.count()):
+                    item = self.records.item(index)
+                    item.setSelected(item.data(Qt.UserRole)['version_id'] in self._saved_ids)
+            finally:
+                self.records.blockSignals(False)
+            self.status.setText(f'Could not preserve selection; previous selection restored: {error}')
 
     def export_selected(self, format):
         return export_records(self._selected_records(), format)
@@ -141,9 +174,7 @@ class ArchiveWindow(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, title, filename, f'{format.upper()} files (*.{format})')
         if path:
             try:
-                if Path(path).resolve() == self.journal.path.resolve() or (Path(path).exists() and os.path.samefile(path, self.journal.path)):
-                    raise ValueError('Choose a file other than the live journal database')
-                save_text(path, serialize())
+                save_text(path, serialize(), protected_path=self.journal.path)
                 self.status.setText(f'Saved {path}')
             except Exception as error:
                 self.status.setText(f'Save failed: {error}')

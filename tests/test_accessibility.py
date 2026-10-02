@@ -176,3 +176,52 @@ def test_allow_inactive_callback_is_sampled_on_owner_thread():
         QTest.qWait(10)
     capture.stop()
     assert sampled == [True] and values == [True]
+
+
+def test_cancelled_native_helper_is_reaped(monkeypatch):
+    import subprocess
+    import sys
+    import pytest
+    import lens.accessibility as module
+    original = subprocess.Popen
+    children = []
+    def launch(*args, **kwargs):
+        child = original([sys.executable, '-c', 'import time; time.sleep(60)'],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        children.append(child)
+        return child
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    with pytest.raises(TimeoutError):
+        module._isolated_snapshot(lambda: True, False, None)
+    assert len(children) == 1 and children[0].poll() is not None
+
+
+def test_native_helper_response_failures_reap_and_recover(monkeypatch):
+    import json
+    import subprocess
+    import sys
+    import pytest
+    import lens.accessibility as module
+    original = subprocess.Popen
+    snapshot = dict(scope='discord:123', messages=[dict(id='456', text='Captured')],
+                    window=None, status='ok', complete=True)
+    responses = [('private failure', 1), ('not json', 0), ('[]', 0),
+                 (json.dumps(snapshot), 0)]
+    children, commands = [], []
+    def launch(command, **kwargs):
+        commands.append(command)
+        output, code = responses.pop(0)
+        child = original([sys.executable, '-c',
+                          'import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))',
+                          output, str(code)], **kwargs)
+        children.append(child)
+        return child
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    for error in (RuntimeError, ValueError, ValueError):
+        with pytest.raises(error):
+            module._isolated_snapshot(lambda: False, True, 'up')
+        assert children[-1].poll() is not None
+    assert module._isolated_snapshot(lambda: False, True, 'up') == snapshot
+    assert all(child.poll() is not None for child in children)
+    assert all(command[-3:] == ['--capture-worker', '--allow-inactive', '--scroll-up']
+               for command in commands)

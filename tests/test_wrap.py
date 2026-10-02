@@ -1,6 +1,6 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, Qt, QAbstractAnimation
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -83,8 +83,63 @@ def test_signals_accessibility_and_animation_finish():
     w.reduced_motion = False
     QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
     QTest.mouseMove(w, w.screen_rect(targets[2]['bounds']).center().toPoint())
-    QTest.qWait(200)
-    assert w._preview == w.screen_rect(targets[2]['bounds'])
+    for _ in range(50):
+        if w.animation.state() == QAbstractAnimation.State.Stopped:
+            break
+        QTest.qWait(20)
+    assert w._preview == w.run_rect([2])
     QTest.mouseRelease(w, Qt.LeftButton, pos=w.screen_rect(targets[2]['bounds']).center().toPoint())
     assert w.selected_ids == ('2',)
+    w.close()
+
+def test_anchor_survives_refresh_and_offscreen_rows():
+    w, image, targets = canvas()
+    click(w, 0)
+    click(w, 2, Qt.ShiftModifier)
+    w.set_source(image, targets)
+    click(w, 4, Qt.ShiftModifier)
+    assert w.selected_ids == ('0', '1', '2', '3', '4')
+    w.set_source(image, targets[3:])
+    click(w, 0, Qt.ShiftModifier)
+    assert w.selected_ids == ('0', '1', '2', '3')
+    assert w._anchor == '0'
+    w.close()
+
+
+def test_drag_catch_holds_near_edge_and_range_previews_before_commit():
+    w, _, targets = canvas()
+    w.set_selected(['1', '4'])
+    edge = next(h[0] for h in w.edge_handles() if h[1] == 1 and h[3] == 'end')
+    QTest.mousePress(w, Qt.LeftButton, pos=edge.center().toPoint())
+    end = w.screen_rect(targets[2]['bounds']).center().toPoint()
+    QTest.mouseMove(w, end)
+    assert w._preview == w.run_rect([1, 2])
+    assert w.selected_ids == ('1', '4')  # A provisional drag is not a saved selection.
+    QTest.mouseRelease(w, Qt.LeftButton, pos=end)
+    assert w.selected_ids == ('1', '2', '4')
+    QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
+    row = w.screen_rect(targets[0]['bounds'])
+    QTest.mouseMove(w, row.center().toPoint())
+    held = QPointF(row.right()+15, row.center().y()).toPoint()
+    QTest.mouseMove(w, held)
+    assert w._preview == w.run_rect([0])
+    QTest.mouseRelease(w, Qt.LeftButton, pos=held)
+    assert w.selected_ids == ('0',)
+    w.close()
+
+
+def test_free_drop_and_interrupted_drag_restore_expected_state():
+    from PySide6.QtCore import QEvent
+    w, _, targets = canvas()
+    w.set_selected(['1', '4'])
+    QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
+    QTest.mouseMove(w, w.screen_rect(targets[0]['bounds']).center().toPoint())
+    APP.sendEvent(w, QEvent(QEvent.WindowDeactivate))
+    assert w._drag is None and w._preview.isEmpty()
+    assert w.selected_ids == ('1', '4')
+    QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
+    outside = QPointF(390, 390).toPoint()
+    QTest.mouseMove(w, outside)
+    QTest.mouseRelease(w, Qt.LeftButton, pos=outside)
+    assert w.selected_ids == ()
     w.close()

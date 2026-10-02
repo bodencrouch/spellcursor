@@ -1,6 +1,9 @@
 """Small controller and an explicit, in-memory snapshot review workspace."""
 import sys
+import os
 import uuid
+import sqlite3
+from pathlib import Path
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QMimeData, QTimer, Qt
 from PySide6.QtGui import QFont, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
@@ -185,8 +188,9 @@ class ReviewWindow(QWidget):
 
 
 class LensController(QWidget):
-    def __init__(self, capture=None, ocr=None):
+    def __init__(self, capture=None, ocr=None, *, standalone=True):
         super().__init__()
+        self.standalone = standalone
         self.model = LensModel()
         self.capture = capture or PortalCapture(parent=self)
         self.ocr = ocr or TesseractOcr(parent=self)
@@ -482,11 +486,38 @@ class LensController(QWidget):
         self.clear()
         self.review.close()
         event.accept()
-        QApplication.instance().quit()
+        if self.standalone:
+            QApplication.instance().quit()
 
 
 def self_test(application):
-    """Exercise bundled Qt, controller, Tesseract, and clipboard without user data."""
+    """Exercise bundled native capture dependencies, storage, selection and OCR."""
+    import tempfile
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+    from .desktop import DesktopLens
+    from .journal import Journal
+    assert Atspi.CoordType.SCREEN is not None
+    with tempfile.TemporaryDirectory(prefix='lens-diagnostic-') as temporary:
+        journal = Journal(Path(temporary) / 'observations.sqlite3')
+        surface = DesktopLens(journal=journal)
+        snapshot = dict(scope='diagnostic', complete=True, messages=[dict(
+            id='100', text='Original diagnostic', bounds=[40,40,180,60])])
+        surface.accept_snapshot(snapshot)
+        surface.set_selected(['100'])
+        snapshot['messages'][0]['text'] = 'Edited diagnostic'
+        surface.accept_snapshot(snapshot)
+        surface.accept_snapshot(dict(scope='diagnostic', complete=True, messages=[]))
+        surface.copy_selection()
+        assert application.clipboard().text() == 'Original diagnostic'
+        assert journal.latest('diagnostic', ['100'])[0]['text'] == 'Edited diagnostic'
+        assert len(journal.observations()) == 2
+        surface.close()
+        journal.close()
+        journal = Journal(Path(temporary) / 'observations.sqlite3')
+        assert journal.selected('diagnostic') == ['100']
+        journal.close()
     image = QImage(900, 180, QImage.Format_RGB32)
     image.fill(Qt.white)
     painter = QPainter(image)
@@ -532,18 +563,43 @@ def self_test(application):
 
 
 def main():
+    if '--capture-worker' in sys.argv:
+        from .accessibility import capture_worker
+        return capture_worker()
     if "--help" in sys.argv or "-h" in sys.argv:
-        print("usage: lens [--version | --self-test]\n\n"
-              "  --self-test  test Qt, local OCR, controller flow, and clipboard")
+        print("usage: lens [--version | --self-test | --check-capture | --snapshot]\n\n"
+              "  --self-test      test local storage, selection, OCR and clipboard\n"
+              "  --check-capture  report Discord accessibility status without message text")
         return 0
     if "--version" in sys.argv:
         print("Lens 0.1.0")
         return 0
+    # KDE's XWayland surface supports explicit desktop positioning and input masks.
+    # Keep explicit platform overrides (including software/offscreen test runs).
+    if os.environ.get('WAYLAND_DISPLAY') and '--self-test' not in sys.argv:
+        os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
     application = QApplication.instance() or QApplication(sys.argv)
     application.setApplicationName("Lens")
     apply_theme(application)
+    if '--check-capture' in sys.argv:
+        from .accessibility import read_snapshot
+        snapshot = read_snapshot(allow_inactive=True)
+        print(f"{snapshot['status']} · {len(snapshot['messages'])} exposed rows", flush=True)
+        return 0 if snapshot['messages'] else 1
     if "--self-test" in sys.argv:
         return self_test(application)
-    controller = LensController()
+    if '--snapshot' in sys.argv:
+        controller = LensController()
+    else:
+        from .desktop import DesktopLens
+        application.setQuitOnLastWindowClosed(False)
+        try:
+            controller = DesktopLens()
+        except (OSError, sqlite3.Error) as error:
+            QMessageBox.critical(None, 'Local history unavailable',
+                'Lens could not open its local history. Capture has not started. '
+                'Restore a working backup or fix the file permissions, then reopen Lens.\n\n'
+                + str(error))
+            return 1
     controller.show()
     return application.exec()

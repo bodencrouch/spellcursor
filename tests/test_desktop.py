@@ -31,7 +31,8 @@ def test_live_backup_selection_and_unload(tmp_path):
     assert [r['text'] for r in journal.observations(scope, '100')] == ['Original','Edited']
     assert surface.selected_records()[0]['text'] == 'Original'
     surface.magnify.setChecked(True)
-    assert surface.magnified_text.toPlainText() == 'Original'
+    assert 'Original' in surface.magnified_text.toPlainText()
+    assert 'Edited' not in surface.magnified_text.toPlainText()
     assert journal.selected(scope) == ['100']
     surface.accept_snapshot(dict(scope='discord:456',messages=[],window=None,status='Empty',complete=True))
     assert not surface.selected_ids
@@ -64,6 +65,7 @@ def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
     assert surface.selected_ids == ('1','2')
     surface.magnify.setChecked(True)
     assert surface.magnified_text.toPlainText() == 'First\n\nSecond'
+    assert surface.run_rect([0,1]).contains(QRectF(surface.magnified_text.geometry()))
     surface.reading.setChecked(True)
     assert not surface.shade.isHidden()
     surface.pause_capture()
@@ -168,7 +170,7 @@ def test_click_jitter_opens_menu_without_clearing_offscreen_selection(tmp_path, 
     QTest.mousePress(surface,Qt.LeftButton,pos=point)
     QTest.mouseMove(surface,point+QPointF(1,1).toPoint())
     QTest.mouseRelease(surface,Qt.LeftButton,pos=point+QPointF(1,1).toPoint())
-    assert opened==[True] and surface.selected_ids==('1',)
+    assert opened==[] and surface.selected_ids==('1',)
     surface.close();journal.close()
 
 
@@ -203,3 +205,102 @@ def test_edge_keyboard_focus_follows_message_when_earlier_run_remounts(tmp_path)
     assert APP.focusWidget() is surface
     surface.close()
     journal.close()
+
+
+def test_toolbar_uses_prototype_reveal_and_active_run(tmp_path):
+    journal = Journal(tmp_path/'toolbar-parity.sqlite')
+    surface = DesktopSpellcursor(journal=journal,source=Source())
+    surface.resize(700,600);surface.show()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[
+        dict(id=str(i),text=f'Message {i}',bounds=[50,30+i*80,400,60]) for i in range(5)]))
+    surface._anchor='0';surface._focus=1
+    surface.set_selected(['0','2','4'])
+    assert surface.active_run()==[0]
+    assert surface.toolbar.graphicsEffect().opacity()==0
+    assert surface._toolbar_delay.interval()==100
+    assert surface._toolbar_fade.duration()==160
+    for _ in range(40):
+        if surface.toolbar.graphicsEffect().opacity()==1:
+            break
+        QTest.qWait(25)
+    assert surface.toolbar.graphicsEffect().opacity()==1
+    assert surface.toolbar.height()==33
+    surface.set_selected([])
+    surface.reduced_motion=True
+    surface.set_selected(['2'])
+    assert surface.toolbar.graphicsEffect().opacity()==1
+    surface.close();journal.close()
+
+
+def test_morph_mask_tracks_shape_and_reading_preserves_documents(tmp_path):
+    journal = Journal(tmp_path/'morph-mask.sqlite')
+    surface = DesktopSpellcursor(journal=journal,source=Source())
+    surface.show()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[
+        dict(id='1',text='Captured text',bounds=[50,300,400,60])]))
+    surface.set_selected(['1'])
+    assert surface.mask().contains(surface.active_rect().center().toPoint())
+    surface.magnify.setChecked(True)
+    document = surface.reader_document([0])
+    surface.refresh_reading()
+    assert surface.reader_document([0]) is document
+    surface.close();journal.close()
+
+
+def test_free_drop_keeps_circle_at_drop_location(tmp_path):
+    journal = Journal(tmp_path/'free-drop.sqlite')
+    surface = DesktopSpellcursor(journal=journal,source=Source())
+    surface.reduced_motion=True
+    surface.resize(700,600);surface.show()
+    surface.place_handle(QPointF(80,80))
+    QTest.mousePress(surface,Qt.LeftButton,pos=QPointF(103,103).toPoint())
+    QTest.mouseMove(surface,QPointF(303,253).toPoint())
+    QTest.mouseRelease(surface,Qt.LeftButton,pos=QPointF(303,253).toPoint())
+    assert surface.active_rect()==surface.handle_rect()
+    assert surface.active_rect().center()==QPointF(303,253)
+    surface.close();journal.close()
+
+
+def test_stationary_edge_click_preserves_pinned_selection(tmp_path):
+    journal=Journal(tmp_path/'edge-click.sqlite')
+    surface=DesktopSpellcursor(journal=journal,source=Source())
+    surface.reduced_motion=True;surface.show()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[
+        dict(id='1',text='One',bounds=[50,80,400,60]),
+        dict(id='2',text='Two',bounds=[50,150,400,60])]))
+    surface.set_selected(['1','2'])
+    QTest.mouseClick(surface.handles[0],Qt.LeftButton)
+    assert surface.selected_ids==('1','2')
+    assert journal.selected('room')==['1','2']
+    surface.close();journal.close()
+
+
+def test_magnify_toggle_detaches_documents_before_deferred_delete(tmp_path):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    journal=Journal(tmp_path/'reader-lifetime.sqlite')
+    surface=DesktopSpellcursor(journal=journal,source=Source())
+    surface.reduced_motion=True;surface.show()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[
+        dict(id=str(i),text=f'Text {i}',bounds=[50,80+i*70,400,60]) for i in range(3)]))
+    surface.set_selected(['0','2']);surface.magnify.setChecked(True)
+    surface.magnify.setChecked(False)
+    QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+    surface.magnify.setChecked(True)
+    assert [r.toPlainText() for r in surface._readers]==['Text 0','Text 2']
+    surface.handles[0].setFocus(Qt.TabFocusReason)
+    APP.processEvents()
+    assert surface.handles[0].property('focusVisible')
+    surface.close();journal.close()
+
+
+def test_bottom_magnify_never_shrinks_source_wrap(tmp_path):
+    journal=Journal(tmp_path/'bottom-reader.sqlite')
+    surface=DesktopSpellcursor(journal=journal,source=Source())
+    surface.reduced_motion=True;surface.resize(700,600);surface.show()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[
+        dict(id='1',text='Long captured text '*30,bounds=[50,560,400,35])]))
+    surface.set_selected(['1'])
+    original=surface.run_rect([0])
+    surface.magnify.setChecked(True)
+    assert surface.run_rect([0]).contains(original)
+    surface.close();journal.close()

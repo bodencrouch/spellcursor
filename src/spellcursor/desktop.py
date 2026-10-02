@@ -1,17 +1,19 @@
 """Compact software-painted desktop overlay and durable observed-message actions."""
 from pathlib import Path
+import math
 from datetime import datetime, timezone
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QEvent, QSettings, QStandardPaths, QTimer, Qt
-from PySide6.QtGui import QImage, QRegion, QPainter, QColor, QMouseEvent, QIcon, QPixmap
+from PySide6.QtCore import QPointF, QRect, QRectF, QEvent, QSettings, QStandardPaths, QTimer, Qt, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import QImage, QRegion, QPainter, QColor, QMouseEvent, QIcon, QPixmap, QFont, QFontMetricsF, QPen, QTextDocument, QTextCursor, QTextBlockFormat, QTextCharFormat
 from PySide6.QtWidgets import (QApplication, QFileDialog, QMenu, QMessageBox,
-    QToolTip, QFrame, QHBoxLayout, QPushButton, QTextEdit, QWidget, QSystemTrayIcon)
+    QToolTip, QFrame, QHBoxLayout, QPushButton, QTextEdit, QWidget, QSystemTrayIcon, QGraphicsOpacityEffect)
 
 from .accessibility import AccessibilityCapture
 from .archive import ArchiveWindow, save_text
 from .journal import Journal, export_records
 from .wrap import WrapCanvas
+from .appearance import APPEARANCE as A
 
 
 class SelectionHandle(QPushButton):
@@ -20,9 +22,9 @@ class SelectionHandle(QPushButton):
         self.owner = owner
         self.edge = None
         self.edge_key = None
+        self.installEventFilter(owner)
         self.setCursor(Qt.SizeVerCursor)
-        self.setStyleSheet('QPushButton { border:0; background:transparent; }'
-                          'QPushButton:focus { border:1px solid #dcfff0; border-radius:7px; }')
+        self.setStyleSheet('QPushButton { border:0; background:transparent; min-height:0; min-width:0; padding:0; margin:0; }')
 
     def event(self, event):
         if event.type() == QEvent.UngrabMouse and getattr(self, 'owner', None):
@@ -50,7 +52,7 @@ class SelectionHandle(QPushButton):
             _, start, end, side = self.edge
             moving = start if side == 'start' else end
             index = max(0,min(len(self.owner.targets)-1,moving+(-1 if event.key()==Qt.Key_Up else 1)))
-            self.owner.resize_run(start, end, side, index)
+            self.owner.resize_run(start, end, side, index, move_cursor=False)
             # Resizing deliberately moves this edge; follow it for repeated arrows.
             fixed = end if side == 'start' else start
             moved_side = ('start' if index < fixed else 'end') if index != fixed else side
@@ -71,12 +73,38 @@ class ReadingShade(QWidget):
         self.owner = owner
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self._levels, self._goal, self._from = {}, {}, {}
+        self.animation = QVariantAnimation(self)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.setDuration(180)
+        curve = QEasingCurve(QEasingCurve.BezierSpline)
+        curve.addCubicBezierSegment(QPointF(.25,.1),QPointF(.25,1),QPointF(1,1))
+        self.animation.setEasingCurve(curve)
+        self.animation.valueChanged.connect(self.frame)
+        self.animation.finished.connect(owner.update_mask)
+
+    def transition(self, selected, enabled):
+        goal = {t['id']:1-A['readingOpacity'] if enabled and t['id'] not in selected else 0 for t in self.owner.targets}
+        if goal == self._goal:
+            return
+        self.animation.stop()
+        self._from = {ident:self._levels.get(ident,0) for ident in goal}
+        self._goal = goal
+        if self.owner.reduced_motion or self._from == goal:
+            self.frame(1)
+        else:
+            self.animation.start()
+
+    def frame(self, value):
+        self._levels = {ident:self._from[ident]+(goal-self._from[ident])*value for ident,goal in self._goal.items()}
+        self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         for target in self.owner.targets:
-            if target['id'] not in self.owner.selected_ids:
-                painter.fillRect(self.owner.screen_rect(target['bounds']), QColor(25,29,32,198))
+            level = self._levels.get(target['id'],0)
+            painter.fillRect(self.owner.screen_rect(target['bounds']), QColor(25,29,32,round(255*level)))
 
 
 class DesktopSpellcursor(WrapCanvas):
@@ -99,35 +127,59 @@ class DesktopSpellcursor(WrapCanvas):
         self._saved_selection = ()
         self._pending_observations = deque()
         self._press = None
-        self._status = 'Click the circle for capture, history and export. Drag it onto a message to select.'
+        self._status = 'Right-click the circle for capture, history and export. Drag it onto a message to select.'
         self.history = ArchiveWindow(self.journal)
         self.snapshot_window = None
         self.toolbar = QFrame(self)
         self.toolbar.setAccessibleName('Selection actions')
-        self.toolbar.setStyleSheet('QFrame { background:#25332c; border:1px solid #526b5e; border-radius:9px; }'
-            'QPushButton { color:#e5e9e9; background:transparent; border:0; border-radius:5px; padding:4px 9px; font:11px sans-serif; }'
-            'QPushButton:hover,QPushButton:checked { background:#465f51; }'
-            'QPushButton:focus { border:1px solid #dcfff0; }')
+        self.toolbar.setStyleSheet(f"QFrame {{ background:{A['toolbarBackground']}; border:1px solid {A['toolbarBorder']}; border-radius:{A['toolbarRadius']}px; padding:0; margin:0; }}"
+            f"QPushButton {{ color:{A['text']}; background:transparent; border:0; border-radius:5px; padding:0; min-height:0; min-width:0; margin:0; font:{A['buttonFontPx']}px \"{A['fontFamily']}\"; }}"
+            f"QPushButton:hover,QPushButton:checked {{ background:{A['buttonActive']}; }}"
+            'QPushButton:focus { border:0; }')
         layout = QHBoxLayout(self.toolbar)
         layout.setContentsMargins(3,3,3,3)
-        layout.setSpacing(3)
+        layout.setSpacing(A['toolbarGap'])
         self.magnify = QPushButton('Magnify', self.toolbar)
         self.magnify.setCheckable(True)
         self.reading = QPushButton('Reading focus', self.toolbar)
         self.reading.setCheckable(True)
         copy = QPushButton('Copy text', self.toolbar)
         copy.clicked.connect(self.copy_selection)
+        font = QFont(A['fontFamily'])
+        font.setPixelSize(A['buttonFontPx'])
         for control in (self.magnify, self.reading, copy):
+            control.setFont(font)
+            control.setCursor(Qt.PointingHandCursor)
+            width = round(QFontMetricsF(font).horizontalAdvance(control.text()))+2*A['buttonPaddingX']
+            height = round(A['buttonFontPx']*A['buttonLineHeight'])+2*A['buttonPaddingY']
+            control.setStyleSheet(f'QPushButton {{ min-width:{width}px; max-width:{width}px; min-height:{height}px; max-height:{height}px; }}')
+            control.installEventFilter(self)
             control.setAccessibleName(control.text())
             layout.addWidget(control)
-        self.magnify.toggled.connect(self.update_mask)
+        self._toolbar_wanted = False
+        self._toolbar_opacity = QGraphicsOpacityEffect(self.toolbar)
+        self._toolbar_opacity.setOpacity(0)
+        self.toolbar.setGraphicsEffect(self._toolbar_opacity)
+        self._toolbar_delay = QTimer(self, singleShot=True, interval=A['toolbarDelayMs'])
+        self._toolbar_fade = QVariantAnimation(self)
+        self._toolbar_fade.setDuration(A['toolbarFadeMs'])
+        self._toolbar_fade.setStartValue(0.0)
+        self._toolbar_fade.setEndValue(1.0)
+        self._toolbar_fade.valueChanged.connect(self._toolbar_opacity.setOpacity)
+        self._toolbar_fade.valueChanged.connect(lambda _: self.update())
+        self._toolbar_delay.timeout.connect(self._toolbar_fade.start)
+        self.magnify.toggled.connect(self.refresh_reading)
         self.reading.toggled.connect(self.update_mask)
         self.magnified_text = QTextEdit(self)
         self.magnified_text.setReadOnly(True)
         self.magnified_text.setAccessibleName('Magnified captured message text')
-        self.magnified_text.setStyleSheet('QTextEdit { color:#e5e9e9; background:#191d20; border:1px solid #b8e5d2; border-radius:14px; padding:12px; font:19px sans-serif; }')
+        self.magnified_text.setStyleSheet('QTextEdit { color:#c8d0d0; background:#191d20; border:0; border-radius:11px; padding:0; font:19px \"Noto Sans\"; }')
+        self._reading_records = {}
+        self._reader_documents = {}
+        self._readers = [self.magnified_text]
         self.shade = ReadingShade(self)
         self.handles = []
+        self.animation.stateChanged.connect(lambda *_: self.update_mask())
         self.source.snapshot_ready.connect(self.accept_snapshot)
         self.source.failed.connect(self.source_failed)
         self.selection_changed.connect(self.remember_selection)
@@ -164,15 +216,18 @@ class DesktopSpellcursor(WrapCanvas):
     def update_mask(self):
         region = (QRegion(self.handle_rect().adjusted(-6,-6,6,6).toAlignedRect(), QRegion.Ellipse)
                   if self.show_handle else QRegion())
-        for target in self.targets:
-            rect = self.screen_rect(target['bounds']).toAlignedRect()
-            if self.selecting:
-                region |= QRegion(rect.adjusted(-7,-7,7,7))
+        if self.selecting:
+            conversation = QRectF()
+            for target in self.targets:
+                conversation = conversation.united(self.screen_rect(target['bounds']))
+            region |= QRegion(conversation.adjusted(-7,-7,7,7).toAlignedRect())
         for run in self.selected_runs():
             rect = self.run_rect(run).toAlignedRect()
             region |= QRegion(rect.adjusted(-9,-9,9,9)) - QRegion(rect.adjusted(5,5,-5,-5))
         if not self._preview.isEmpty():
             region |= QRegion(self._preview.adjusted(-10,-10,10,10).toAlignedRect())
+        if self.animation.state() == QVariantAnimation.Running:
+            region |= QRegion(self.active_rect().adjusted(-10,-10,10,10).toAlignedRect())
         focused = QApplication.focusWidget()
         focused_key = focused.edge_key if focused in self.handles else None
         edges = self.edge_handles()
@@ -194,37 +249,147 @@ class DesktopSpellcursor(WrapCanvas):
         if focused_key is not None:
             (focus_target if focus_target is not None else self).setFocus(Qt.OtherFocusReason)
         for handle, *_ in edges:
-            region |= QRegion(handle.adjusted(-4,-4,4,4).toAlignedRect())
-        runs = self.selected_runs()
-        active = next((run for run in runs if self._focus in run), runs[-1] if runs else [])
+            region |= QRegion(handle.adjusted(-7,-7,7,7).toAlignedRect())
+        active = self.active_run()
         show = bool(active) and not self._drag
-        self.toolbar.setVisible(show)
-        self.magnified_text.setVisible(show and self.magnify.isChecked())
+        self.reveal_toolbar(show)
         if show:
-            rect = self.run_rect(active)
+            rect = self.active_rect()
             size = self.toolbar.sizeHint()
-            x = max(0, min(self.width()-size.width(), round(rect.right()-size.width()-5)))
-            y = round(rect.bottom()+7)
+            x = max(0, min(self.width()-size.width(), round(rect.right()-size.width()-A['toolbarInset']-1)))
+            y = round(rect.bottom()+A['toolbarBottom']-size.height()-1)
             if y+size.height() > self.height():
                 y = max(0, round(rect.top()-size.height()-7))
             self.toolbar.setGeometry(x,y,size.width(),size.height())
-            region |= QRegion(self.toolbar.geometry())
-            if self.magnify.isChecked():
-                text = '\n\n'.join(record['text'] for record in self.selected_records())
-                if self.magnified_text.toPlainText() != text:
-                    self.magnified_text.setPlainText(text)
-                width = min(520, self.width())
-                height = min(240, self.height())
-                self.magnified_text.setGeometry(max(0,min(x,self.width()-width)),
-                    max(0,min(y+size.height()+7,self.height()-height)),width,height)
-                region |= QRegion(self.magnified_text.geometry())
-        shade_visible = show and self.reading.isChecked()
+            region |= QRegion(self.toolbar.geometry().adjusted(-10,-6,10,14))
+        runs = self.selected_runs() if show and self.magnify.isChecked() else []
+        while len(self._readers) < len(runs):
+            reader = QTextEdit(self)
+            reader.setReadOnly(True)
+            reader.setAccessibleName('Magnified captured message text')
+            reader.setStyleSheet(self.magnified_text.styleSheet())
+            self._readers.append(reader)
+        for i, reader in enumerate(self._readers):
+            reader.setVisible(i < len(runs))
+            if i < len(runs):
+                run = runs[i]
+                rect = self.run_rect(run).adjusted(13,13,-13,-13)
+                reader.setDocument(self.reader_document(run))
+                reader.setGeometry(rect.toAlignedRect())
+                region |= QRegion(reader.geometry())
+        visible_ids = self.provisional_selection_ids()
+        shade_visible = bool(visible_ids) and self.reading.isChecked()
+        self.shade.transition(visible_ids,shade_visible)
         self.shade.setGeometry(self.geometry())
-        self.shade.setVisible(shade_visible)
+        self.shade.setVisible(bool(self.targets) and (shade_visible or self.shade.animation.state()==QVariantAnimation.Running))
         if shade_visible:
             self.shade.update()
             self.raise_()
+        self.toolbar.raise_()
         self.setMask(region)
+
+    def refresh_reading(self, *_):
+        records = {r['message_id']:r for r in self.selected_records()} if self.magnify.isChecked() else {}
+        if records != self._reading_records:
+            self._reading_records = records
+            self.retire_reader_documents(list(self._reader_documents))
+        visible_keys = {tuple(self.targets[i]['id'] for i in run) for run in self.selected_runs()}
+        for key in list(self._reader_documents):
+            if key not in visible_keys:
+                self.retire_reader_documents([key])
+        self.refresh_active_geometry()
+        self.update_mask()
+        self.update()
+
+    def retire_reader_documents(self, keys):
+        for key in keys:
+            document = self._reader_documents.pop(key)
+            for reader in self._readers:
+                if reader.document() is document:
+                    reader.setDocument(QTextDocument(reader))
+            document.deleteLater()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.FocusIn:
+            watched.setProperty('focusVisible', event.reason() != Qt.MouseFocusReason)
+            self.update()
+        elif event.type() == QEvent.FocusOut:
+            watched.setProperty('focusVisible', False)
+            self.update()
+        return super().eventFilter(watched, event)
+
+    def reader_document(self, run):
+        key = tuple(self.targets[i]['id'] for i in run)
+        if key not in self._reader_documents:
+            doc = QTextDocument(self)
+            doc.setDocumentMargin(0)
+            font = QFont(A['fontFamily'])
+            font.setPixelSize(19)
+            doc.setDefaultFont(font)
+            cursor = QTextCursor(doc)
+            block = QTextBlockFormat()
+            block.setLineHeight(30.4,QTextBlockFormat.FixedHeight.value)
+            cursor.setBlockFormat(block)
+            first = True
+            for ident in key:
+                record = self._reading_records.get(ident)
+                if record is None:
+                    continue
+                if not first:
+                    cursor.insertBlock(block)
+                    cursor.insertBlock(block)
+                first = False
+                header = ' · '.join(v for v in (record['author'],record['source_time']) if v)
+                if header:
+                    header_font = QFont(A['fontFamily']);header_font.setPixelSize(14)
+                    style = QTextCharFormat();style.setFont(header_font);style.setForeground(QColor(A['text']))
+                    cursor.insertText(header,style)
+                    cursor.insertBlock(block)
+                style = QTextCharFormat();style.setFont(font);style.setForeground(QColor('#c8d0d0'))
+                cursor.insertText(record['text'],style)
+            self._reader_documents[key] = doc
+        doc = self._reader_documents[key]
+        doc.setTextWidth(max(1,super().run_rect(run).width()-26))
+        return doc
+
+    def run_rect(self, run):
+        rect = super().run_rect(run)
+        if hasattr(self,'_reader_documents') and self.magnify.isChecked() and run:
+            needed = math.ceil(self.reader_document(run).size().height())+26
+            rect.setHeight(max(rect.height(),min(needed,max(30,self.height()-rect.top()-45))))
+        return rect
+
+    def reveal_toolbar(self, wanted):
+        if not wanted:
+            self._toolbar_delay.stop()
+            self._toolbar_fade.stop()
+            self._toolbar_opacity.setOpacity(0)
+        elif self.reduced_motion:
+            self._toolbar_delay.stop()
+            self._toolbar_fade.stop()
+            self._toolbar_opacity.setOpacity(1)
+        elif not self._toolbar_wanted:
+            self._toolbar_opacity.setOpacity(0)
+            self._toolbar_delay.start()
+        self._toolbar_wanted = wanted
+        self.toolbar.setVisible(wanted)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        if self._toolbar_wanted:
+            opacity = self._toolbar_opacity.opacity()
+            painter.setBrush(Qt.NoBrush)
+            for spread in range(12,0,-1):
+                painter.setPen(QPen(QColor(0,0,0,round(5*opacity)),spread*2))
+                painter.drawRoundedRect(QRectF(self.toolbar.geometry()).translated(0,4),9,9)
+        focused = QApplication.focusWidget()
+        if focused is not None and focused.property('focusVisible') and (focused in self.handles or focused.parentWidget() is self.toolbar):
+            painter.setPen(QPen(QColor('#dcfff0'),2))
+            painter.setBrush(Qt.NoBrush)
+            origin = focused.mapTo(self,QPointF(0,0).toPoint())
+            painter.drawRect(QRectF(origin.x(),origin.y(),focused.width(),focused.height()).adjusted(-5,-5,5,5))
 
     def image_rect(self):
         # Desktop positions stay 1:1 even when KWin reserves taskbar space.
@@ -240,6 +405,8 @@ class DesktopSpellcursor(WrapCanvas):
     def place_handle(self, point):
         self.handle_position = QPointF(max(4,min(self.width()-50,point.x())),
                                       max(4,min(self.height()-50,point.y())))
+        if not self._drag and not self.active_run():
+            self.refresh_active_geometry()
         self.update_mask()
         self.update()
 
@@ -330,7 +497,10 @@ class DesktopSpellcursor(WrapCanvas):
         finally:
             self._loading = False
         self.show_handle = not any(target['id'] in self.selected_ids for target in targets)
-        self.update_mask()
+        if self.magnify.isChecked():
+            self.refresh_reading()
+        else:
+            self.update_mask()
         self.status(f'{len(targets)} visible messages · {len(self.selected_ids)} selected · saved locally. '
                     + ('' if snapshot.get('complete') else 'Partial accessibility read.'))
 
@@ -359,7 +529,10 @@ class DesktopSpellcursor(WrapCanvas):
                     self.blockSignals(blocked)
                 self.status('Selection could not be saved; previous selection restored: ' + str(error))
         self.show_handle = not any(target['id'] in self.selected_ids for target in self.targets)
-        self.update_mask()
+        if self.magnify.isChecked() and not self._loading:
+            self.refresh_reading()
+        else:
+            self.update_mask()
 
     def selected_records(self):
         return self.journal.selected_records(self.scope)
@@ -450,11 +623,15 @@ class DesktopSpellcursor(WrapCanvas):
         on_handle = self._press is not None and self.handle_rect().contains(self._press)
         if stationary and on_handle:
             self._cancel()
-            self.menu(event.globalPosition().toPoint())
             return
         free = (self._drag_index(event.position()) if self._drag and self._drag['moved']
                 else self._hit(event.position())) < 0
+        on_selection = self._drag is not None and (self._drag['edge'] is not None
+            or any(self.run_rect(run).adjusted(-9,-9,9,9).contains(self._press)
+                   for run in self.selected_runs()))
         super().mouseReleaseEvent(event)
+        if stationary and free and not on_selection:
+            self.set_selected([])
         if self._press is not None and free and not stationary:
             self.place_handle(event.position()-QPointF(23,23))
             if self._owns_journal:
@@ -494,6 +671,11 @@ class DesktopSpellcursor(WrapCanvas):
                 'The pending backup could not be saved. Free storage or fix the database permissions, then retry.')
             event.ignore()
             return
+        self.animation.stop()
+        self.feedback.stop()
+        self._toolbar_delay.stop()
+        self._toolbar_fade.stop()
+        self.shade.animation.stop()
         self.source.stop()
         if self.tray is not None:
             self.tray.hide()

@@ -24,6 +24,7 @@ def main():
         "--onedir", "--name", "spellcursor", "--paths", "src",
         "--add-binary", "/usr/bin/tesseract:.",
         "--add-data", "/usr/share/tesseract/tessdata:tessdata",
+        "--add-data", "src/spellcursor/assets:spellcursor/assets",
         "--distpath", str(DIST), "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD), "packaging/spellcursor-entry.py", env=env)
     (APPDIR / "usr/lib").mkdir(parents=True)

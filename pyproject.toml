@@ -14,3 +14,6 @@ testpaths = ["tests"]
 
 [project.scripts]
 lens = "lens.app:main"
+
+[tool.setuptools.package-data]
+lens = ["assets/*.json"]

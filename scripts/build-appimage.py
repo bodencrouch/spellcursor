@@ -24,6 +24,7 @@ def main():
         "--onedir", "--name", "lens", "--paths", "src",
         "--add-binary", "/usr/bin/tesseract:.",
         "--add-data", "/usr/share/tesseract/tessdata:tessdata",
+        "--add-data", "src/lens/assets:lens/assets",
         "--distpath", str(DIST), "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD), "packaging/lens-entry.py", env=env)
     (APPDIR / "usr/lib").mkdir(parents=True)

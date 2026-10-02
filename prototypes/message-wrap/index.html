@@ -36,8 +36,11 @@ dialog{width:min(760px,92vw);border:1px solid #526b5e;border-radius:14px;backgro
 <aside><div class="eyebrow">01 / Direct selection</div><h1>Pick up.<br>Wrap around.<br>Let go.</h1><p>A tool that becomes the boundary of what you’re reading.</p><div class="steps"><div class="step"><span class="number">01</span><span><b>Drag onto a message.</b><br>Feel the small catch as it fits.</span></div><div class="step"><span class="number">02</span><span><b>Hold to try it on.</b><br>Pull away to change your mind.</span></div><div class="step"><span class="number">03</span><span><b>Release to keep it.</b><br>Pull either edge to include more.</span></div></div><div class="status" role="status" aria-live="polite"><div class="status-label" id="state">At rest</div><div id="caption">The tool is ready to pick up.</div></div><button class="reset" id="reset">Reset study ↺</button><div class="keys"><kbd>Tab</kbd> to a message, then <kbd>Enter</kbd><br><kbd>Shift</kbd> + click extends the selection<br>Edge handles support <kbd>↑</kbd> <kbd>↓</kbd><br><kbd>Esc</kbd> cancels or unwraps</div><div class="footer">Local interaction only.<br>No live capture or connected chat.</div></aside>
 </main>
 <dialog id="export-dialog" aria-labelledby="export-title"><h2 id="export-title">Export selected messages</h2><p>Synthetic sample records, captured from the current selection.</p><label for="export-content">Export content</label><textarea id="export-content" readonly spellcheck="false"></textarea><button class="reset" id="copy-export">Copy export</button> <button class="reset" id="download-export">Download file</button> <button class="reset" id="close-export">Close</button><p id="export-status" role="status" aria-live="polite"></p></dialog>
+<script src="appearance.js"></script>
 <script src="journal.js"></script>
 <script>
+(async () => {
+const appearance = await LensAppearanceReady;
 
 // MODEL START: pure functions, exercised by selection-check.cjs.
 function range(a,b){return Array.from({length:Math.abs(b-a)+1},(_,i)=>Math.min(a,b)+i)}
@@ -128,8 +131,8 @@ tool.addEventListener('pointermove',e=>{
  if(!drag||e.pointerId!==drag.id)return;
  if(drag.edge){let nearest=0,distance=Infinity;messages.forEach((m,i)=>{const r=m.getBoundingClientRect(),d=Math.abs(e.clientY-(r.top+r.bottom)/2);if(d<distance){nearest=i;distance=d}});
  model={...model,selected:unique([...drag.others,...range(drag.fixed,nearest)]),cursor:nearest};render();return}
- if(hover>=0&&inside(hover,e.clientX,e.clientY,30))return;
- const next=hit(e.clientX,e.clientY,3);
+ if(hover>=0&&inside(hover,e.clientX,e.clientY,appearance.releasePx))return;
+ const next=hit(e.clientX,e.clientY,appearance.acquirePx);
  if(next>=0){const changed=hover!==next;hover=next;model=choose(model,next);tool.classList.remove('free-drag');render();if(changed)pulse('catch');status('Held · provisional','Fits this message. Release to lock, or pull away.')}
  else{hover=-1;model={...model,selected:[]};const c=chat.getBoundingClientRect();rest={x:Math.max(4,Math.min(c.width-50,e.clientX-c.left-23)),y:Math.max(4,Math.min(c.height-50,e.clientY-c.top-23))};tool.classList.add('free-drag');render();status('Held · free','Move onto a message to feel the catch.')}
 });
@@ -230,6 +233,7 @@ window.addEventListener('scroll',observeViewport,{passive:true});document.addEve
 try{const request=indexedDB.open('lens-synthetic-observed-backup',1);request.onupgradeneeded=()=>request.result.createObjectStore('journal');request.onerror=()=>{journalError=request.error?.message||'Cannot open storage';backupUI()};request.onblocked=()=>{journalError='Storage upgrade blocked by another tab';backupUI()};request.onsuccess=()=>{journalDB=request.result;const tx=journalDB.transaction('journal'),get=tx.objectStore('journal').get('state');get.onsuccess=()=>{journalState=get.result||Journal.empty();for(const [id,record] of Object.entries(journalState.sources||{}))if(records[id])records[id]=Object.freeze(record);for(const op of pendingJournal)if(op.kind==='source'&&records[op.id])records[op.id]=Object.freeze(op.record);for(const [id,node] of messages)node.remove();messages.clear();journalReady=true;backupUI();render();flushJournal()};tx.onerror=()=>{journalError=tx.error?.message||'Cannot read storage';backupUI()}}}catch(error){journalError=error.message;backupUI()}
 window.addEventListener('beforeunload',e=>{if(pendingJournal.length){e.preventDefault();e.returnValue=''}});
 window.addEventListener('resize',()=>{if(!model.selected.length){rest.x=Math.min(rest.x,chat.clientWidth-50);rest.y=Math.min(rest.y,chat.clientHeight-50)}geometry()});render();
+})();
 </script>
 </body>
 </html>

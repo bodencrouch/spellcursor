@@ -15,6 +15,16 @@ FIELDS = ('version_id', 'scope', 'message_id', 'text', 'author', 'source_time',
           'source', 'identity', 'observed_at')
 
 
+def _observation_time(value):
+    try:
+        result = datetime.fromisoformat(value)
+        if result.tzinfo is None or result.utcoffset() is None:
+            raise ValueError('timezone required')
+        return result.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as error:
+        raise ValueError('observed_at must be a valid timestamp with a timezone') from error
+
+
 def _validate_records(records):
     if not isinstance(records, list):
         raise ValueError('observations must be a list')
@@ -24,6 +34,7 @@ def _validate_records(records):
             raise ValueError('invalid observation fields')
         if any(not isinstance(record[field], str) for field in FIELDS):
             raise ValueError('observation fields must be strings')
+        _observation_time(record['observed_at'])
         if not record['version_id'] or record['version_id'] in seen:
             raise ValueError('empty or duplicate version_id')
         seen.add(record['version_id'])
@@ -64,14 +75,21 @@ class Journal:
         self.path.chmod(0o600)
         self.connection = sqlite3.connect(self.path)
         self.connection.row_factory = sqlite3.Row
+        self.connection.create_function('casefold', 1, str.casefold, deterministic=True)
         with self.connection:
             self.connection.execute('''CREATE TABLE IF NOT EXISTS observations (
                 version_id TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL,
                 text TEXT NOT NULL, author TEXT NOT NULL, source_time TEXT NOT NULL,
                 source TEXT NOT NULL, identity TEXT NOT NULL, observed_at TEXT NOT NULL)''')
             self.connection.execute('CREATE INDEX IF NOT EXISTS observation_identity ON observations(scope, message_id)')
+            self.connection.execute('''CREATE TABLE IF NOT EXISTS current_observations (
+                scope TEXT NOT NULL, message_id TEXT NOT NULL, version_id TEXT NOT NULL,
+                PRIMARY KEY(scope, message_id))''')
             self.connection.execute('''CREATE TABLE IF NOT EXISTS selections (
                 scope TEXT NOT NULL, message_id TEXT NOT NULL, position INTEGER NOT NULL,
+                PRIMARY KEY(scope, message_id))''')
+            self.connection.execute('''CREATE TABLE IF NOT EXISTS selection_versions (
+                scope TEXT NOT NULL, message_id TEXT NOT NULL, version_id TEXT NOT NULL,
                 PRIMARY KEY(scope, message_id))''')
 
     def observe(self, scope, message_id, text, author='', source_time='',
@@ -82,31 +100,75 @@ class Journal:
         _validate_records([record])
         with self.connection:
             self.connection.execute('BEGIN IMMEDIATE')
-            previous = self.connection.execute(
-                'SELECT * FROM observations WHERE scope=? AND message_id=? ORDER BY rowid DESC LIMIT 1',
-                (scope, message_id)).fetchone()
+            latest = self.latest(scope, [message_id])
+            previous = latest[0] if latest else None
             if previous and all(previous[field] == record[field] for field in FIELDS[1:-1]):
-                return previous['version_id']
-            self.connection.execute('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)',
-                                    tuple(record[field] for field in FIELDS))
+                record = previous
+            else:
+                self.connection.execute('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)',
+                                        tuple(record[field] for field in FIELDS))
+            self.connection.execute('''INSERT INTO current_observations VALUES (?,?,?)
+                ON CONFLICT(scope, message_id) DO UPDATE SET version_id=excluded.version_id''',
+                (scope, message_id, record['version_id']))
         return record['version_id']
 
-    def observations(self, scope=None, message_id=None):
+    def latest(self, scope, ids):
+        """Last live observations in requested ID order, or newest imported history.
+
+        Imports cannot supersede a live head. Import-only history uses timestamps
+        and stored order on ties until the next live observation establishes a head.
+        """
+        result = []
+        for message_id in dict.fromkeys(ids):
+            latest = self.connection.execute('''SELECT observations.* FROM current_observations
+                JOIN observations USING(version_id)
+                WHERE current_observations.scope=? AND current_observations.message_id=?''',
+                (scope, message_id)).fetchone()
+            if latest is None:
+                rows = self.connection.execute(
+                    'SELECT rowid AS stored_order, * FROM observations WHERE scope=? AND message_id=?',
+                    (scope, message_id))
+                latest = max(rows, key=lambda row: (_observation_time(row['observed_at']),
+                                                   row['stored_order']), default=None)
+            if latest is not None:
+                result.append({field: latest[field] for field in FIELDS})
+        return result
+
+    def observations(self, scope=None, message_id=None, *, query='', limit=None, offset=0):
         filters, values = [], []
         for field, value in (('scope', scope), ('message_id', message_id)):
             if value is not None:
                 filters.append(field + '=?')
                 values.append(value)
-        query = 'SELECT * FROM observations'
+        if query:
+            # ponytail: literal substring search scans history; add an indexed search
+            # representation if measured filter latency requires it.
+            fields = " || char(10) || ".join(FIELDS)
+            filters.append(f'instr(casefold({fields}), ?) > 0')
+            values.append(query.casefold())
+        if (limit is not None and (type(limit) is not int or limit < 0)) or type(offset) is not int or offset < 0:
+            raise ValueError('limit and offset must be nonnegative integers')
+        statement = 'SELECT * FROM observations'
         if filters:
-            query += ' WHERE ' + ' AND '.join(filters)
-        return [dict(row) for row in self.connection.execute(query + ' ORDER BY rowid', values)]
+            statement += ' WHERE ' + ' AND '.join(filters)
+        statement += ' ORDER BY rowid'
+        if limit is not None or offset:
+            statement += ' LIMIT ? OFFSET ?'
+            values.extend((-1 if limit is None else limit, offset))
+        return [dict(row) for row in self.connection.execute(statement, values)]
 
     def set_selected(self, scope, ids):
         ids = list(ids)
         if not isinstance(scope, str) or any(not isinstance(value, str) for value in ids):
             raise ValueError('selection scope and IDs must be strings')
         with self.connection:
+            retained = {row['message_id']: row['version_id'] for row in self.connection.execute(
+                'SELECT * FROM selection_versions WHERE scope=?', (scope,))}
+            for record in self.latest(scope, [i for i in ids if i not in retained]):
+                retained[record['message_id']] = record['version_id']
+            self.connection.execute('DELETE FROM selection_versions WHERE scope=?', (scope,))
+            self.connection.executemany('INSERT INTO selection_versions VALUES (?,?,?)',
+                ((scope, i, retained[i]) for i in dict.fromkeys(ids) if i in retained))
             self.connection.execute('DELETE FROM selections WHERE scope=?', (scope,))
             self.connection.executemany('INSERT INTO selections VALUES (?,?,?)',
                                         ((scope, value, index) for index, value in enumerate(dict.fromkeys(ids))))
@@ -114,6 +176,20 @@ class Journal:
     def selected(self, scope):
         return [row[0] for row in self.connection.execute(
             'SELECT message_id FROM selections WHERE scope=? ORDER BY position', (scope,))]
+
+    def versions(self, ids):
+        records = []
+        for version_id in dict.fromkeys(ids):
+            row = self.connection.execute('SELECT * FROM observations WHERE version_id=?', (version_id,)).fetchone()
+            if row is not None:
+                records.append(dict(row))
+        return records
+
+    def selected_records(self, scope):
+        return [dict(row) for row in self.connection.execute('''SELECT observations.* FROM selections
+            JOIN selection_versions USING(scope, message_id)
+            JOIN observations ON observations.version_id=selection_versions.version_id
+            WHERE selections.scope=? ORDER BY selections.position''', (scope,))]
 
     def import_json(self, data):
         archive = json.loads(data)

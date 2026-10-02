@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import re
 import time
+import json
+import subprocess
+import sys
 
 from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 
@@ -211,6 +214,10 @@ class _ReadThread(QThread):
 
     def run(self):
         try:
+            if self.reader is read_snapshot:
+                self.snapshot.emit(_isolated_snapshot(self.isInterruptionRequested,
+                    self.allow_inactive, self.direction))
+                return
             if self.direction and not scroll_messages(self.direction, cancelled=self.isInterruptionRequested, allow_inactive=self.allow_inactive):
                 self.snapshot.emit({'scope': '', 'messages': [], 'window': None,
                                     'status': 'Discord accessibility scrolling is unavailable', 'complete': False})
@@ -219,6 +226,52 @@ class _ReadThread(QThread):
         except Exception:
             self.snapshot.emit({'scope': '', 'messages': [], 'window': None,
                                 'status': 'Discord accessibility read failed; retrying', 'complete': False})
+
+
+def _isolated_snapshot(cancelled, allow_inactive, direction):
+    # libatspi owns native caches; keep them off Qt worker threads and outside
+    # the UI process. A failed read must never corrupt the overlay or journal.
+    command = ([sys.executable] if getattr(sys, 'frozen', False)
+               else [sys.executable, '-m', 'spellcursor.accessibility'])
+    command.append('--capture-worker')
+    if allow_inactive:
+        command.append('--allow-inactive')
+    if direction:
+        command.append('--scroll-'+direction)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic()+8
+    try:
+        while not cancelled() and time.monotonic() < deadline:
+            try:
+                output, _ = process.communicate(timeout=.1)
+                if process.returncode != 0:
+                    raise RuntimeError('Capture helper failed')
+                snapshot = json.loads(output)
+                if (not isinstance(snapshot, dict)
+                        or set(snapshot) != {'scope','messages','window','status','complete'}
+                        or not isinstance(snapshot['messages'], list)
+                        or not isinstance(snapshot['complete'], bool)):
+                    raise ValueError('Invalid capture response')
+                return snapshot
+            except subprocess.TimeoutExpired:
+                continue
+        raise TimeoutError('Capture cancelled or timed out')
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+
+
+def capture_worker():
+    allow_inactive = '--allow-inactive' in sys.argv
+    direction = 'up' if '--scroll-up' in sys.argv else 'down' if '--scroll-down' in sys.argv else None
+    if direction and not scroll_messages(direction, allow_inactive=allow_inactive):
+        snapshot = {'scope':'', 'messages':[], 'window':None,
+                    'status':'Discord accessibility scrolling is unavailable', 'complete':False}
+    else:
+        snapshot = read_snapshot(allow_inactive=allow_inactive)
+    print(json.dumps(snapshot), flush=True)
+    return 0
 
 
 def _join_reads():
@@ -295,3 +348,7 @@ class AccessibilityCapture(QObject):
         self._thread = None
         if self._active:
             self._timer.start(0 if self._scroll else self._interval_ms)
+
+
+if __name__ == '__main__' and '--capture-worker' in sys.argv:
+    raise SystemExit(capture_worker())

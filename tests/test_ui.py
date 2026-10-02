@@ -47,6 +47,14 @@ def make_window():
     return window
 
 
+def test_embedded_snapshot_close_does_not_quit_desktop(monkeypatch):
+    calls = []
+    monkeypatch.setattr(APP, 'quit', lambda: calls.append('quit'))
+    window = SpellcursorController(Capture(), Ocr(), standalone=False)
+    window.close()
+    assert not calls
+
+
 def test_move_handle_dispatches_native_request_on_press_without_capture(monkeypatch):
     window = SpellcursorController(Capture(), Ocr())
     window.show()

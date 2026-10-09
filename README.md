@@ -1,6 +1,6 @@
 # Lens
 
-Lens is a floating KDE Plasma companion for selecting, copying and keeping local history of visible messages. Drag its small circle onto a message: the circle becomes a glowing selection border. Painting and animation use Qt's software renderer and support reduced motion.
+Lens is a floating KDE Plasma workspace for power users: select messages, keep private notes, and retrieve context across conversations. Drag its small circle onto a message: the circle becomes a glowing selection border. Painting and animation use Qt's software renderer and support reduced motion.
 
 Lens reads Discord's exposed operating-system accessibility tree. It does not use account tokens, DevTools, JavaScript injection or private network APIs. Accessibility branding does not itself establish compliance with another app's terms; this project makes no such guarantee.
 
@@ -34,6 +34,18 @@ Selected exports retain the version captured when you selected each message. Des
 Selections use exposed channel/message IDs and remain stored when rows leave the accessibility tree. When the same IDs reappear, their selection returns. Different observed text or metadata adds a version; unchanged observations do not add duplicates. An A → B → A sequence retains all three observed versions. Nothing disappearing from a viewport is treated as a deletion.
 
 History lives in the user-local Qt application data directory, normally `~/.local/share/Lens/observations.sqlite3`, with owner-only file permissions. It is unencrypted local data. Pause stops new capture and preserves existing history. System clipboard managers may retain copied content.
+
+## Message notes and tags
+
+Choose **Notes** beside a wrapped selection, or press **Ctrl+N** while Lens has keyboard focus. It opens the focused selected message, falling back to the first selected message. Right-click the circle or use the tray for **Notes & tags**, including messages that have scrolled away. Local history also offers **Message notes** for an individual captured version.
+
+Each note keeps its conversation/message identity and original captured text. Later observed edits do not silently change that evidence. Separate fields hold **Notes**, **Analysis** (your interpretation), **Current focus** (one thing to resolve), and **Parked thoughts** (private reasoning to revisit). Comma-separated tags group notes across conversations. Search includes message text, author, notes, analysis, focus and parked thoughts; the tag filter matches a whole tag.
+
+Save is explicit. Closing an unsaved native draft offers Save, Discard or Cancel; a failed or conflicting save preserves the draft. Simultaneous editors cannot silently overwrite a newer saved note. Notes use the same unencrypted, owner-only SQLite journal as history, survive restarts, and are included in database backups and full workspace JSON exports (schema 2). Selected-message exports keep their existing schema and do not include private notes.
+
+**Export notes** produces portable `lens-notes-v1` JSON, including captured text and every private field. Native and prototype can import this format; matching notes are skipped, while conflicting notes reject the import without replacing existing work. The prototype uses browser site storage, separate from desktop storage; export/import transfers notes between them. Clearing site data removes prototype notes. Prototype saving requires Web Locks (a secure browser context, including localhost) to protect concurrent tabs; unsupported contexts keep the draft unsaved. Its file picker limits an individual import to 10 MB; browser storage quota also applies. Back up exports privately.
+
+Stable restoration requires the source app to expose stable conversation and message IDs. Notes cannot recover messages or edits that Lens never observed.
 
 ## Capture boundaries
 

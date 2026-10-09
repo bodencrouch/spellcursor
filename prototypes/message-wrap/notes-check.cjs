@@ -1,0 +1,26 @@
+const assert=require('node:assert/strict');
+const Notes=require('./notes.js');
+(async()=>{
+let queue=Promise.resolve();const locks={request(name,options,work){assert.equal(name,Notes.storageKey);assert.equal(options.mode,'exclusive');const result=queue.then(work);queue=result.catch(()=>{});return result}};
+const a={conversation:'a',messageId:'1',basis:{author:'Maya',sourceTime:'10:42',text:'Original'},notes:'note',analysis:'Possibly uncertain',currentFocus:'One question',parkedThoughts:'Later',tags:['project','Project'],updatedAt:'2026-10-09T00:00:00.000Z'};
+const state=Notes.save([],a);
+assert.deepEqual(state[0].tags,['project']);
+assert.equal(Notes.save(state,{...a,basis:{...a.basis,text:'Edited'},notes:'revised'})[0].basis.text,'Original');
+assert.equal(Notes.search([...state,{...a,conversation:'b',tags:['project']}],'','project').length,2);
+assert.equal(Notes.search(state,'uncertain','').length,1);
+assert.equal(Notes.search(state,'','pro').length,0);
+assert.deepEqual(Notes.import(state,JSON.stringify({schema:Notes.schema,notes:state})),state);
+assert.throws(()=>Notes.import(state,JSON.stringify({schema:Notes.schema,notes:[{...a,notes:'conflict'}]})),/Conflict/);
+assert.throws(()=>Notes.validate(JSON.stringify({schema:Notes.schema,notes:[a,a]})),/Duplicate/);
+assert.throws(()=>Notes.validate(JSON.stringify({schema:Notes.schema,notes:[{...a,tags:['']}]})),/tag/);
+assert.throws(()=>Notes.validate(JSON.stringify({schema:Notes.schema,notes:[{...a,basis:{text:'only'}}]})),/basis/);
+let stored=JSON.stringify(state);const storage={getItem:()=>stored,setItem:()=>{throw Error('Quota exceeded')}};
+await assert.rejects(Notes.persist(storage,[],undefined,locks),/Quota/);assert.equal(JSON.parse(stored).length,1);
+await assert.rejects(Notes.persist({getItem:()=>JSON.stringify({schema:Notes.schema,notes:state}),setItem:()=>assert.fail('must not write')},[],[],locks),/another tab/);
+await assert.rejects(Notes.persist(storage,[],undefined,null),/Web Locks/);
+let shared=JSON.stringify({schema:Notes.schema,notes:[]});const concurrentStorage={getItem:()=>shared,setItem:(_,value)=>{shared=value}};
+const concurrent=await Promise.allSettled([Notes.persist(concurrentStorage,state,[],locks),Notes.persist(concurrentStorage,[{...state[0],notes:'Other tab'}],[],locks)]);
+assert.deepEqual(concurrent.map(r=>r.status),['fulfilled','rejected']);assert.equal(JSON.parse(shared).notes[0].notes,'note');
+assert.deepEqual(Notes.tags([' Project ', 'project']),['Project']);
+console.log('Notes checks passed, including serialized cross-tab saves and failed-storage draft protection');
+})().catch(error=>{console.error(error);process.exitCode=1});

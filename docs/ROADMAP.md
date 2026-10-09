@@ -1,11 +1,13 @@
 # Roadmap
 
-The first release supports explicit snapshot capture on KDE Plasma Wayland, local English OCR, review, and clipboard export. The following require separate implementation and runtime evidence:
+Delivered on KDE Plasma: a floating circle that wraps exposed messages, modifier and keyboard selection, captured-version exports, durable observed history, and private message notes with cross-conversation tags. The browser prototype demonstrates the same core interaction; desktop capture depends on operating-system accessibility.
 
-- App workflows: WhatsApp, Facebook Messenger, and Matrix, without claiming semantic message access from pixels.
-- Desktops and platforms: GNOME, Windows, and macOS capture and window behavior.
-- Optional semantic accessibility adapters where an app exposes a usable tree.
-- Continuous PipeWire capture, global shortcuts, exact cross-window snapping, and automatic scrolling.
-- Additional OCR languages and distribution builds with broader verified libc compatibility.
+Next platform work requires separate implementation and runtime evidence:
+
+- WhatsApp, Facebook Messenger and Matrix accessibility adapters where stable message identities are exposed.
+- GNOME, Windows and macOS capture, floating-window behavior and packaging.
+- Continuous PipeWire capture, global shortcuts and broader OCR/distribution compatibility.
+
+The final goal is an optional communication drafting assistant. It should learn from user-confirmed preferences and explicitly chosen notes, help separate the immediate question from parked reasoning, and suggest drafts for the user to review. It must distinguish evidence from interpretation, keep private context private, and never send messages automatically. No automated diagnosis or guaranteed “perfect reply” is promised.
 
 Brand names identify target workflows; they do not establish endorsement or terms-of-service compliance.

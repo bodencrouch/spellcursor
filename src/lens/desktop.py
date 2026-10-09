@@ -14,6 +14,7 @@ from .archive import ArchiveWindow, save_text
 from .journal import Journal, export_records
 from .wrap import WrapCanvas
 from .appearance import APPEARANCE as A
+from .notes import NoteEditor, NotesWindow
 
 
 class SelectionHandle(QPushButton):
@@ -129,6 +130,9 @@ class DesktopLens(WrapCanvas):
         self._press = None
         self._status = 'Right-click the circle for capture, history and export. Drag it onto a message to select.'
         self.history = ArchiveWindow(self.journal)
+        self.notes_window = NotesWindow(self.journal)
+        self.note_editor = None
+        self.history.note_requested.connect(self.show_message_notes)
         self.snapshot_window = None
         self.toolbar = QFrame(self)
         self.toolbar.setAccessibleName('Selection actions')
@@ -145,9 +149,11 @@ class DesktopLens(WrapCanvas):
         self.reading.setCheckable(True)
         copy = QPushButton('Copy text', self.toolbar)
         copy.clicked.connect(self.copy_selection)
+        self.note_button = QPushButton('Notes',self.toolbar)
+        self.note_button.clicked.connect(lambda:self.show_message_notes())
         font = QFont(A['fontFamily'])
         font.setPixelSize(A['buttonFontPx'])
-        for control in (self.magnify, self.reading, copy):
+        for control in (self.magnify, self.reading, copy, self.note_button):
             control.setFont(font)
             control.setCursor(Qt.PointingHandCursor)
             width = round(QFontMetricsF(font).horizontalAdvance(control.text()))+2*A['buttonPaddingX']
@@ -557,6 +563,26 @@ class DesktopLens(WrapCanvas):
             except Exception as error:
                 QMessageBox.warning(None, 'Export failed', str(error))
 
+    def show_message_notes(self, basis=None):
+        if self.note_editor is not None and self.note_editor.isVisible():
+            self.note_editor.raise_();self.note_editor.activateWindow();return
+        try:
+            if basis is None:
+                selected = self.selected_records()
+                ident = self.targets[self._focus]['id'] if 0 <= self._focus < len(self.targets) else None
+                basis = next((r for r in selected if r['message_id'] == ident), None) or (selected[0] if selected else None)
+            if basis is None:
+                self.show_notes();return
+            self.note_editor = NoteEditor(self.journal,basis)
+            self.note_editor.saved.connect(self.notes_window.refresh)
+            self.note_editor.show();self.note_editor.raise_();self.note_editor.activateWindow()
+        except Exception as error:
+            self.status(f'Could not open notes: {error}')
+
+    def show_notes(self):
+        self.notes_window.refresh();self.notes_window.show()
+        self.notes_window.raise_();self.notes_window.activateWindow()
+
     def show_history(self):
         self.history.refresh()
         self.history.show()
@@ -581,6 +607,8 @@ class DesktopLens(WrapCanvas):
         exports = menu.addMenu('Export selected')
         for format in ('txt','html','csv','json'):
             exports.addAction(format.upper(), lambda _checked=False, f=format: self.save_selection(f))
+        menu.addAction('Message notes',lambda:self.show_message_notes())
+        menu.addAction('Notes & tags',self.show_notes)
         menu.addAction('Local history and backups', self.show_history)
         menu.addAction('Capture a frozen snapshot', self.show_snapshot)
         motion = menu.addAction('Reduce motion')
@@ -647,6 +675,8 @@ class DesktopLens(WrapCanvas):
             self.update()
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_N and event.modifiers() & Qt.ControlModifier:
+            self.show_message_notes();event.accept();return
         if event.key() == Qt.Key_Escape and not self._drag:
             self.magnify.setChecked(False)
             self.reading.setChecked(False)
@@ -666,6 +696,10 @@ class DesktopLens(WrapCanvas):
             event.accept()
 
     def closeEvent(self, event):
+        if self.note_editor is not None and self.note_editor.isVisible() and not self.note_editor.close():
+            event.ignore();return
+        if not self.notes_window.close():
+            event.ignore();return
         if self._pending_observations and not self.flush_pending():
             QMessageBox.warning(None, 'Unsaved observations',
                 'The pending backup could not be saved. Free storage or fix the database permissions, then retry.')

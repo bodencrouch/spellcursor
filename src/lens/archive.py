@@ -37,6 +37,7 @@ def save_text(path, text, protected_path=None):
 
 class ArchiveWindow(QDialog):
     selection_changed = Signal(object)
+    note_requested = Signal(object)
 
     def __init__(self, journal, parent=None):
         super().__init__(parent)
@@ -66,6 +67,9 @@ class ArchiveWindow(QDialog):
         self.save_button = QPushButton('Save selected…')
         actions.addWidget(self.copy_button)
         actions.addWidget(self.save_button)
+        note_button = QPushButton('Message notes')
+        note_button.clicked.connect(lambda:self.note_requested.emit(self.records.currentItem().data(Qt.UserRole)) if self.records.currentItem() is not None else None)
+        actions.addWidget(note_button)
         layout.addLayout(actions)
         archive_actions = QHBoxLayout()
         for label, callback in [('Export full archive…', self.export_archive),
@@ -186,7 +190,7 @@ class ArchiveWindow(QDialog):
 
     def export_archive(self):
         self._save('Export full archive', 'archive.json', 'json',
-                   lambda: export_records(self.journal.observations(), 'json'))
+                   self.journal.export_archive)
 
     def import_data(self, data):
         try:

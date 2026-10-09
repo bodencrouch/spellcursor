@@ -304,3 +304,20 @@ def test_bottom_magnify_never_shrinks_source_wrap(tmp_path):
     surface.magnify.setChecked(True)
     assert surface.run_rect([0]).contains(original)
     surface.close();journal.close()
+
+
+def test_notes_action_uses_pinned_message_and_survives_unload(tmp_path):
+    journal=Journal(tmp_path/'notes-action.sqlite')
+    surface=DesktopSpellcursor(journal=journal,source=Source());surface.reduced_motion=True
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[dict(id='1',text='Original',bounds=[50,80,400,60])]))
+    surface.set_selected(['1'])
+    surface.note_button.click()
+    assert surface.note_editor.basis['text']=='Original'
+    surface.note_editor.notes.setPlainText('Remember this');assert surface.note_editor.save()
+    surface.note_editor.close()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[]))
+    surface.show_notes()
+    assert surface.notes_window.records.count()==1
+    surface.notes_window.records.setCurrentRow(0);surface.notes_window.open_current()
+    assert surface.notes_window.editor.notes.toPlainText()=='Remember this'
+    surface.close();journal.close()

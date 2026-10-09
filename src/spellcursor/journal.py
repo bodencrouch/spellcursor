@@ -11,6 +11,8 @@ import sqlite3
 import tempfile
 import uuid
 
+ANNOTATION_FIELDS = ('scope', 'message_id', 'basis_version_id', 'notes', 'analysis', 'focus', 'parked', 'updated_at')
+
 FIELDS = ('version_id', 'scope', 'message_id', 'text', 'author', 'source_time',
           'source', 'identity', 'observed_at')
 
@@ -38,6 +40,35 @@ def _validate_records(records):
         if not record['version_id'] or record['version_id'] in seen:
             raise ValueError('empty or duplicate version_id')
         seen.add(record['version_id'])
+    return records
+
+
+def normalized_tags(tags):
+    if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+        raise ValueError('tags must be a list of strings')
+    unique = {}
+    for tag in tags:
+        tag = tag.strip()
+        if tag:
+            unique.setdefault(tag.lower(), tag)
+    return list(unique.values())
+
+
+def validate_annotations(records):
+    if not isinstance(records, list):
+        raise ValueError('annotations must be a list')
+    seen = set()
+    for record in records:
+        if (not isinstance(record, dict) or set(record) != set(ANNOTATION_FIELDS) | {'tags'}
+                or any(not isinstance(record[field], str) for field in ANNOTATION_FIELDS)):
+            raise ValueError('invalid annotation fields')
+        _observation_time(record['updated_at'])
+        key = (record['scope'], record['message_id'])
+        if not all(key) or not record['basis_version_id'] or key in seen:
+            raise ValueError('invalid or duplicate annotation identity')
+        seen.add(key)
+        if record['tags'] != normalized_tags(record['tags']):
+            raise ValueError('annotation tags must be trimmed and unique')
     return records
 
 
@@ -91,6 +122,13 @@ class Journal:
             self.connection.execute('''CREATE TABLE IF NOT EXISTS selection_versions (
                 scope TEXT NOT NULL, message_id TEXT NOT NULL, version_id TEXT NOT NULL,
                 PRIMARY KEY(scope, message_id))''')
+            self.connection.execute("""CREATE TABLE IF NOT EXISTS annotations (
+                scope TEXT NOT NULL, message_id TEXT NOT NULL, basis_version_id TEXT NOT NULL,
+                notes TEXT NOT NULL, analysis TEXT NOT NULL, focus TEXT NOT NULL, parked TEXT NOT NULL,
+                updated_at TEXT NOT NULL, PRIMARY KEY(scope, message_id))""")
+            self.connection.execute("""CREATE TABLE IF NOT EXISTS message_tags (
+                scope TEXT NOT NULL, message_id TEXT NOT NULL, tag_key TEXT NOT NULL, label TEXT NOT NULL,
+                PRIMARY KEY(scope, message_id, tag_key))""")
 
     def observe(self, scope, message_id, text, author='', source_time='',
                 source='accessibility', identity='exact', observed_at=None):
@@ -191,12 +229,72 @@ class Journal:
             JOIN observations ON observations.version_id=selection_versions.version_id
             WHERE selections.scope=? ORDER BY selections.position''', (scope,))]
 
+    def annotation(self, scope, message_id):
+        row = self.connection.execute('SELECT * FROM annotations WHERE scope=? AND message_id=?',
+                                      (scope, message_id)).fetchone()
+        if row is None:
+            return None
+        return {**dict(row), 'tags':[r[0] for r in self.connection.execute(
+            'SELECT label FROM message_tags WHERE scope=? AND message_id=? ORDER BY rowid', (scope, message_id))]}
+
+    def annotations(self, *, query='', tag='', limit=None, offset=0):
+        if (limit is not None and (type(limit) is not int or limit < 0)) or type(offset) is not int or offset < 0:
+            raise ValueError('limit and offset must be nonnegative integers')
+        filters, values = [], []
+        if tag:
+            filters.append('EXISTS (SELECT 1 FROM message_tags t WHERE t.scope=a.scope AND t.message_id=a.message_id AND t.tag_key=?)')
+            values.append(tag.strip().lower())
+        if query:
+            filters.append("instr(casefold(a.scope || char(10) || a.message_id || char(10) || a.notes || char(10) || a.analysis || char(10) || a.focus || char(10) || a.parked || char(10) || o.text || char(10) || o.author || char(10) || coalesce((SELECT group_concat(label, char(10)) FROM message_tags t WHERE t.scope=a.scope AND t.message_id=a.message_id),'')),?) > 0")
+            values.append(query.casefold())
+        statement = 'SELECT a.scope,a.message_id FROM annotations a JOIN observations o ON o.version_id=a.basis_version_id'
+        if filters:
+            statement += ' WHERE ' + ' AND '.join(filters)
+        statement += ' ORDER BY a.updated_at DESC,a.scope,a.message_id'
+        if limit is not None or offset:
+            statement += ' LIMIT ? OFFSET ?'
+            values.extend((-1 if limit is None else limit,offset))
+        return [self.annotation(*row) for row in self.connection.execute(statement,values)]
+
+    def _write_annotation(self, record):
+        basis = self.versions([record['basis_version_id']])
+        if not basis or (basis[0]['scope'],basis[0]['message_id']) != (record['scope'],record['message_id']):
+            raise ValueError('annotation basis must be a captured version of the same message')
+        self.connection.execute("""INSERT INTO annotations VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(scope,message_id) DO UPDATE SET basis_version_id=excluded.basis_version_id,
+            notes=excluded.notes, analysis=excluded.analysis, focus=excluded.focus,
+            parked=excluded.parked, updated_at=excluded.updated_at""", tuple(record[f] for f in ANNOTATION_FIELDS))
+        self.connection.execute('DELETE FROM message_tags WHERE scope=? AND message_id=?', (record['scope'],record['message_id']))
+        self.connection.executemany('INSERT INTO message_tags VALUES (?,?,?,?)',
+            ((record['scope'],record['message_id'],tag.lower(),tag) for tag in record['tags']))
+
+    def save_annotation(self, scope, message_id, basis_version_id, *, notes='', analysis='', focus='', parked='', tags=None, expected_updated_at=None):
+        record = dict(zip(ANNOTATION_FIELDS,(scope,message_id,basis_version_id,notes,analysis,focus,parked,
+                                            datetime.now(timezone.utc).isoformat())))
+        record['tags'] = normalized_tags([] if tags is None else tags)
+        validate_annotations([record])
+        with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            previous = self.annotation(scope, message_id)
+            if expected_updated_at is not None and (previous['updated_at'] if previous else '') != expected_updated_at:
+                raise ValueError('Note changed elsewhere; reopen it before saving. Your draft is preserved.')
+            self._write_annotation(record)
+        return record
+
+    def export_archive(self):
+        return json.dumps({'schema_version':2,'observations':self.observations(),
+                           'annotations':self.annotations()}, ensure_ascii=False,indent=2)
+
     def import_json(self, data):
         archive = json.loads(data)
-        if (not isinstance(archive, dict) or set(archive) != {'schema_version', 'observations'}
-                or type(archive['schema_version']) is not int or archive['schema_version'] != 1):
+        if not isinstance(archive, dict) or type(archive.get('schema_version')) is not int:
+            raise ValueError('unsupported journal archive schema')
+        version = archive['schema_version']
+        expected = {'schema_version','observations'} | ({'annotations'} if version == 2 else set())
+        if version not in (1,2) or set(archive) != expected:
             raise ValueError('unsupported journal archive schema')
         records = _validate_records(archive['observations'])
+        annotations = validate_annotations(archive.get('annotations',[]))
         inserted = 0
         with self.connection:
             self.connection.execute('BEGIN IMMEDIATE')
@@ -210,6 +308,13 @@ class Journal:
                     self.connection.execute('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)',
                                             tuple(record[field] for field in FIELDS))
                     inserted += 1
+            for record in annotations:
+                previous = self.annotation(record['scope'],record['message_id'])
+                if previous is not None:
+                    if previous != record:
+                        raise ValueError('conflicting annotation: ' + record['message_id'])
+                else:
+                    self._write_annotation(record)
         return inserted
 
     def backup(self, path):

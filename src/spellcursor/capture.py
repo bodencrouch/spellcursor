@@ -8,9 +8,13 @@ import weakref
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot, SLOT
-from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusPendingCallWatcher
-from PySide6.QtGui import QImage, QImageReader
+from qtpy.QtCore import QObject, QTimer, Signal, Slot
+from qtpy.QtGui import QImage, QImageReader
+
+try:
+    from qtpy.QtDBus import QDBusConnection, QDBusInterface, QDBusPendingCallWatcher
+except ImportError:  # QtDBus is optional on platforms without XDG Desktop Portal.
+    QDBusConnection = QDBusInterface = QDBusPendingCallWatcher = None
 
 
 class _PortalRequest(QObject):
@@ -28,7 +32,6 @@ class _PortalRequest(QObject):
         if owner is not None:
             owner._timed_out(self)
 
-    @Slot(QDBusPendingCallWatcher)
     def watcher_finished(self, watcher) -> None:
         owner = self._owner()
         if owner is not None:
@@ -48,12 +51,15 @@ class PortalCapture(QObject):
 
     def __init__(self, *, timeout_ms: int = 60_000, bus=None, parent=None) -> None:
         super().__init__(parent)
-        self._bus = bus or QDBusConnection.sessionBus()
+        self._bus = bus or (QDBusConnection.sessionBus() if QDBusConnection else None)
         self._timeout_ms = timeout_ms
         self._operation: _PortalRequest | None = None
 
     def capture(self, parent_window: str = "") -> None:
         if self._operation is not None:
+            return
+        if QDBusConnection is None:
+            self.failed.emit("Screenshot portal is unavailable in this Qt backend")
             return
         if not self._bus.isConnected():
             self.failed.emit("Screenshot portal is unavailable")
@@ -85,12 +91,12 @@ class PortalCapture(QObject):
     def _connect(self, operation: _PortalRequest) -> bool:
         return self._bus.connect("org.freedesktop.portal.Desktop", operation.path,
                                  "org.freedesktop.portal.Request", "Response", operation,
-                                 SLOT("response(uint,QVariantMap)"))
+                                 "1response(uint,QVariantMap)")
 
     def _disconnect(self, operation: _PortalRequest) -> None:
         self._bus.disconnect("org.freedesktop.portal.Desktop", operation.path,
                              "org.freedesktop.portal.Request", "Response", operation,
-                             SLOT("response(uint,QVariantMap)"))
+                             "1response(uint,QVariantMap)")
 
     def _close(self, operation: _PortalRequest) -> None:
         QDBusInterface("org.freedesktop.portal.Desktop", operation.path,

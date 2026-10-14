@@ -2,19 +2,23 @@
 from pathlib import Path
 import math
 from datetime import datetime, timezone
-from collections import deque
+import json
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QEvent, QSettings, QStandardPaths, QTimer, Qt, QVariantAnimation, QEasingCurve
-from PySide6.QtGui import QImage, QRegion, QPainter, QColor, QMouseEvent, QIcon, QPixmap, QFont, QFontMetricsF, QPen, QTextDocument, QTextCursor, QTextBlockFormat, QTextCharFormat
-from PySide6.QtWidgets import (QApplication, QFileDialog, QMenu, QMessageBox,
-    QToolTip, QFrame, QHBoxLayout, QPushButton, QTextEdit, QWidget, QSystemTrayIcon, QGraphicsOpacityEffect)
+from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, QSettings, QStandardPaths, QTimer, Qt, QVariantAnimation, QEasingCurve
+from qtpy.QtGui import QImage, QRegion, QPainter, QColor, QMouseEvent, QIcon, QPixmap, QFont, QFontMetricsF, QPen, QTextDocument, QTextCursor, QTextBlockFormat, QTextCharFormat, QCursor, QKeySequence
+from qtpy.QtWidgets import (QApplication, QFileDialog, QMenu, QMessageBox,
+    QToolTip, QFrame, QHBoxLayout, QPushButton, QTextEdit, QWidget, QSystemTrayIcon,
+    QGraphicsOpacityEffect, QShortcut)
 
 from .accessibility import AccessibilityCapture
 from .archive import ArchiveWindow, save_text
 from .journal import Journal, export_records
+from .spool import ObservationSpool, SpoolError, SpoolFull
 from .wrap import WrapCanvas
 from .appearance import APPEARANCE as A
 from .notes import NoteEditor, NotesWindow
+from .extensions import BUILTIN_ACTION_IDS, current_platform, discover_extensions
+from .extension_settings import ActionSettingsDialog
 
 
 class SelectionHandle(QPushButton):
@@ -28,7 +32,11 @@ class SelectionHandle(QPushButton):
         self.setStyleSheet('QPushButton { border:0; background:transparent; min-height:0; min-width:0; padding:0; margin:0; }')
 
     def event(self, event):
-        if event.type() == QEvent.UngrabMouse and getattr(self, 'owner', None):
+        cross_app_drag = bool(getattr(self, 'owner', None)
+                              and self.owner._drag and self.owner._drag['moved']
+                              and QApplication.mouseButtons() & Qt.LeftButton)
+        if (event.type() == QEvent.UngrabMouse and getattr(self, 'owner', None)
+                and not cross_app_drag):
             self.owner._cancel()
         return super().event(event)
 
@@ -121,19 +129,47 @@ class DesktopSpellcursor(WrapCanvas):
         path = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / 'observations.sqlite3'
         self.journal = journal if journal is not None else Journal(path)
         self.source = source if source is not None else AccessibilityCapture(parent=self)
+        self._message_source_active = False
+        self._ignore_snapshots_until_started = False
+        self._generic_target = None
+        self._generic_key = None
         self.scope = ''
         self.running = False
+        self._capture_session_id = ''
+        self._coverage_warning = ''
+        self._spool_path = Path(self.journal.path).with_name('pending-observations.sqlite3')
+        self._spool = None
+        self._spool_warning = ''
+        self._spool_warning_state = ''
+        self._spool_pending_count = 0
+        try:
+            self._spool = ObservationSpool(self._spool_path)
+        except Exception:
+            self._spool_warning_state = 'unavailable'
+            self._spool_warning = ('The durable observation queue is unavailable; '
+                                   'capture cannot safely continue until it is repaired.')
+        # Keep this small compatibility surface for status, erase and callers;
+        # storage itself is always the separate SQLite spool.
+        self._pending_observations = self._spool
+        self._coverage_retry = QTimer(self)
+        self._coverage_retry.setSingleShot(True)
+        self._coverage_retry.timeout.connect(self._retry_capture_coverage)
         self.selecting = False
         self._loading = False
         self._saved_selection = ()
-        self._pending_observations = deque()
         self._press = None
-        self._status = 'Right-click the circle for capture, history and export. Drag it onto a message to select.'
+        self._status = 'Right-click the wand for capture, history and export. Drag it onto a message to select.'
         self.history = ArchiveWindow(self.journal)
         self.notes_window = NotesWindow(self.journal)
         self.note_editor = None
         self.history.note_requested.connect(self.show_message_notes)
+        self.history.erase_requested.connect(self.erase_local_history)
         self.snapshot_window = None
+        app_data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+        self.extension_catalog = discover_extensions(app_data, app_id='discord', platform=current_platform())
+        self._action_specs = {action.id: action for action in self.extension_catalog.actions}
+        self._action_shortcuts = []
+        self._install_action_shortcuts()
         self.toolbar = QFrame(self)
         self.toolbar.setAccessibleName('Selection actions')
         self.toolbar.setStyleSheet(f"QFrame {{ background:{A['toolbarBackground']}; border:1px solid {A['toolbarBorder']}; border-radius:{A['toolbarRadius']}px; padding:0; margin:0; }}"
@@ -188,6 +224,8 @@ class DesktopSpellcursor(WrapCanvas):
         self.animation.stateChanged.connect(lambda *_: self.update_mask())
         self.source.snapshot_ready.connect(self.accept_snapshot)
         self.source.failed.connect(self.source_failed)
+        if hasattr(self.source, 'element_ready'):
+            self.source.element_ready.connect(self.accept_element)
         self.selection_changed.connect(self.remember_selection)
         self.copy_requested.connect(self.copy_selection)
         geometry = QApplication.primaryScreen().virtualGeometry()
@@ -199,9 +237,9 @@ class DesktopSpellcursor(WrapCanvas):
         self.setAccessibleName('Spellcursor message wrap')
         self.setToolTip('')
         self.update_mask()
-        self.source.allow_inactive = lambda: bool(self.scope and self.targets
+        self.source.allow_inactive = lambda: bool(self.running or (self.scope and self.targets
             and QApplication.applicationState() == Qt.ApplicationActive
-            and QApplication.activeWindow() is self)
+            and QApplication.activeWindow() is self))
         self.tray = None
         if self._owns_journal and QSystemTrayIcon.isSystemTrayAvailable():
             icon = QPixmap(46,46)
@@ -216,12 +254,18 @@ class DesktopSpellcursor(WrapCanvas):
             self.tray.activated.connect(lambda reason: self.begin_selection()
                 if reason == QSystemTrayIcon.Trigger else None)
             self.tray.show()
-        if self._owns_journal and QSettings().value('captureEnabled', False, type=bool):
+        # The user requested continuous local backup by default. They can pause
+        # it from the wand menu or tray; paused state is remembered on restart.
+        if self._owns_journal and QSettings().value('captureEnabled', True, type=bool):
             QTimer.singleShot(0, self.start_capture)
+        else:
+            QTimer.singleShot(0, self.recover_pending)
 
     def update_mask(self):
         region = (QRegion(self.handle_rect().adjusted(-6,-6,6,6).toAlignedRect(), QRegion.Ellipse)
                   if self.show_handle else QRegion())
+        if self._visible_warning():
+            region |= QRegion(self.warning_rect().toAlignedRect())
         if self.selecting:
             conversation = QRectF()
             for target in self.targets:
@@ -234,6 +278,10 @@ class DesktopSpellcursor(WrapCanvas):
             region |= QRegion(self._preview.adjusted(-10,-10,10,10).toAlignedRect())
         if self.animation.state() == QVariantAnimation.Running:
             region |= QRegion(self.active_rect().adjusted(-10,-10,10,10).toAlignedRect())
+        if self._drag and self._generic_target:
+            x,y,w,h = self._generic_target['bounds']
+            origin = self.geometry().topLeft()
+            region |= QRegion(QRect(x-origin.x(),y-origin.y(),w,h).adjusted(-8,-8,8,8))
         focused = QApplication.focusWidget()
         focused_key = focused.edge_key if focused in self.handles else None
         edges = self.edge_handles()
@@ -384,6 +432,19 @@ class DesktopSpellcursor(WrapCanvas):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        warning = self._visible_warning()
+        if warning:
+            badge = self.warning_rect()
+            painter.setPen(QPen(QColor('#e8b45c'), 1))
+            painter.setBrush(QColor('#27231c'))
+            painter.drawRoundedRect(badge, 7, 7)
+            painter.setPen(QColor('#ffe2a8'))
+            font = painter.font()
+            font.setPixelSize(A['buttonFontPx'])
+            painter.setFont(font)
+            painter.drawText(badge.adjusted(9, 3, -9, -3), Qt.AlignVCenter | Qt.AlignLeft,
+                             painter.fontMetrics().elidedText(warning, Qt.ElideRight,
+                                                              max(0, int(badge.width()-18))))
         if self._toolbar_wanted:
             opacity = self._toolbar_opacity.opacity()
             painter.setBrush(Qt.NoBrush)
@@ -396,6 +457,38 @@ class DesktopSpellcursor(WrapCanvas):
             painter.setBrush(Qt.NoBrush)
             origin = focused.mapTo(self,QPointF(0,0).toPoint())
             painter.drawRect(QRectF(origin.x(),origin.y(),focused.width(),focused.height()).adjusted(-5,-5,5,5))
+        if self._drag and self._generic_target:
+            x,y,w,h = self._generic_target['bounds']
+            origin = self.geometry().topLeft()
+            rect = QRectF(x-origin.x(),y-origin.y(),w,h)
+            if self.feedback.state() == QVariantAnimation.Running and self._feedback_kind == 'catch':
+                progress = min(1.0, self.feedback.currentTime()/max(1,self.feedback.duration()))
+                pulse = self._ease_out.valueForProgress(min(1,progress/.4)) if progress <= .4 else 1-self._ease_out.valueForProgress(min(1,(progress-.4)/.6))
+                spread = 3 + 7*pulse
+                halo = QColor(A['provisional'])
+                halo.setAlpha(round(76*pulse))
+                self._paint_border(painter, rect.adjusted(-spread,-spread,spread,spread), halo)
+            self._paint_border(painter, rect.adjusted(-3,-3,3,3), QColor(A['provisional']))
+            label = ' · '.join(part for part in (self._generic_target['role'], self._generic_target['name']) if part)
+            font = painter.font()
+            font.setPixelSize(A['buttonFontPx'])
+            painter.setFont(font)
+            hint = 'Release for options · selection stays pinned'
+            width = min(340, max(painter.fontMetrics().horizontalAdvance(label),
+                                  painter.fontMetrics().horizontalAdvance(hint))+18)
+            badge = QRectF(max(4,min(self.width()-width-4,rect.left())),
+                           max(4,rect.top()-A['buttonFontPx']*3.5),width,A['buttonFontPx']*3.5)
+            painter.setPen(QPen(QColor(A['toolbarBorder']),1))
+            painter.setBrush(QColor(A['toolbarBackground']))
+            painter.drawRoundedRect(badge,6,6)
+            painter.setPen(QColor(A['text']))
+            painter.drawText(badge.adjusted(8,2,-8,-A['buttonFontPx']),Qt.AlignVCenter,
+                             painter.fontMetrics().elidedText(label,Qt.ElideRight,max(0,int(width-16))))
+            muted = QColor(A['text'])
+            muted.setAlpha(190)
+            painter.setPen(muted)
+            painter.drawText(badge.adjusted(8,A['buttonFontPx'], -8,-1),Qt.AlignVCenter,
+                             painter.fontMetrics().elidedText(hint,Qt.ElideRight,max(0,int(width-16))))
 
     def image_rect(self):
         # Desktop positions stay 1:1 even when KWin reserves taskbar space.
@@ -403,6 +496,10 @@ class DesktopSpellcursor(WrapCanvas):
 
     def _cancel(self):
         self._press = None
+        self._generic_target = None
+        self._generic_key = None
+        if hasattr(self.source,'cancel_element_probe'):
+            self.source.cancel_element_probe()
         super()._cancel()
         if hasattr(self, 'handles'):
             self.show_handle = not any(t['id'] in self.selected_ids for t in self.targets)
@@ -428,49 +525,208 @@ class DesktopSpellcursor(WrapCanvas):
     def status(self, text):
         self._status = text
         self.setToolTip('')
-        self.setAccessibleDescription(text)
+        visible = text
+        if self._coverage_warning:
+            visible += ' Capture coverage warning: ' + self._coverage_warning
+        if self._spool_warning:
+            visible += ' Observation queue warning: ' + self._spool_warning
+        self.setAccessibleDescription(visible)
+        if hasattr(self, 'handles'):
+            self.update_mask()
+            self.update()
+
+    def _visible_warning(self):
+        state = getattr(self, '_spool_warning_state', '')
+        if state == 'journal':
+            count = getattr(self, '_spool_pending_count', 0)
+            if count:
+                return f'{count} observations queued · journal unavailable'
+            return 'Journal unavailable · capture paused'
+        if state == 'full':
+            return 'Observation queue full · latest snapshot was not queued'
+        if state == 'unavailable':
+            return 'Observation queue unavailable · capture paused'
+        if getattr(self, '_coverage_warning', ''):
+            return 'Capture coverage needs recovery · some intervals may be incomplete'
+        return ''
+
+    def _pending_count(self):
+        try:
+            return len(self._spool) if self._spool is not None else None
+        except Exception:
+            return None
+
+    def warning_rect(self):
+        width, height = 330, 38
+        handle = self.handle_rect()
+        x = max(4, min(self.width()-width-4, round(handle.left())))
+        y = round(handle.bottom()+9)
+        if y+height > self.height()-4:
+            y = max(4, round(handle.top()-height-9))
+        return QRectF(x, y, min(width, max(1, self.width()-8)), height)
 
     def source_failed(self, message):
+        self.record_capture_status(message, '', False, 0)
         if not self._drag:
             self.set_source(self._blank, [])
             self.show_handle = True
             self.update_mask()
         self.status(message)
 
+    def record_capture_status(self, status, scope, complete, visible_rows):
+        if self._coverage_warning:
+            if not self._retry_capture_coverage():
+                return
+        if not self._capture_session_id:
+            return
+        try:
+            recorded = self.journal.record_capture_status(self._capture_session_id,
+                status=status[:240], scope=scope, complete=bool(complete),
+                visible_rows=visible_rows)
+            if recorded is False:
+                self._capture_session_id = ''
+                raise RuntimeError('coverage session is no longer active')
+            self.history.refresh_capture_status()
+        except Exception:
+            self._set_coverage_warning(
+                'A coverage checkpoint could not be saved; this interval may be incomplete.')
+
+    def _set_coverage_warning(self, message):
+        self._coverage_warning = message
+        self.status(self._status)
+        if self.tray is not None:
+            self.tray.setToolTip('Spellcursor · Backup is active, but capture coverage needs recovery.')
+        if self.running:
+            self._coverage_retry.start(15000)
+
+    def _retry_capture_coverage(self):
+        if not self.running:
+            return False
+        had_gap = bool(self._coverage_warning)
+        try:
+            if not self._capture_session_id:
+                self._capture_session_id = self.journal.start_capture_session(
+                    'discord-accessibility')
+            if had_gap:
+                recorded = self.journal.record_capture_status(self._capture_session_id,
+                    status='Coverage tracking resumed; the earlier interval may be incomplete.',
+                    scope='', complete=False, visible_rows=0)
+                if recorded is False:
+                    self._capture_session_id = ''
+                    raise RuntimeError('coverage session is no longer active')
+                self.history.refresh_capture_status()
+        except Exception:
+            self._set_coverage_warning(
+                'Coverage history is temporarily unavailable; the unrecorded interval may be incomplete.')
+            return False
+        self._coverage_retry.stop()
+        self._coverage_warning = ''
+        if self.tray is not None:
+            self.tray.setToolTip('Spellcursor · Discord accessibility backup is active. Right-click to pause.')
+        self.status(self._status)
+        return True
+
+    def finish_capture_session(self, status):
+        if not self._capture_session_id:
+            return
+        try:
+            self.journal.end_capture_session(self._capture_session_id, status)
+            self.history.refresh_capture_status()
+        except Exception:
+            self._set_coverage_warning(
+                'The capture session could not be closed in history; its final interval may be incomplete.')
+        finally:
+            self._capture_session_id = ''
+
     def start_capture(self):
+        if self.running:
+            return
+        if not self._ensure_spool():
+            self.status('Capture did not start. ' + self._spool_warning)
+            return
         if not self.flush_pending():
             return
         self.running = True
+        self._retry_capture_coverage()
+        self._ignore_snapshots_until_started = False
         if self._owns_journal:
             QSettings().setValue('captureEnabled', True)
+        if self.tray is not None:
+            self.tray.setToolTip('Spellcursor · Discord accessibility backup is active. Right-click to pause.')
         self.source.start()
         self.status('Observing Discord and backing up exposed messages locally.')
 
     def pause_capture(self):
+        if not self.running:
+            return
         self.running = False
         if self._owns_journal:
             QSettings().setValue('captureEnabled', False)
+        if self.tray is not None:
+            self.tray.setToolTip('Spellcursor · Discord accessibility backup is paused. Right-click to resume.')
         self.source.stop()
+        self.finish_capture_session('Paused by user')
         self.selecting = False
         self.set_source(self._blank, [])
         self.show_handle = True
         self.update_mask()
-        self.status('Capture paused. Stored history and selection remain available.')
+        paused = 'Capture paused. Stored history and selection remain available.'
+        if self._coverage_warning:
+            paused += ' Some capture coverage could not be recorded.'
+        self.status(paused)
 
     def accept_snapshot(self, snapshot):
+        if self._ignore_snapshots_until_started:
+            return
         scope = snapshot.get('scope', '')
         if not scope:
+            self.record_capture_status(snapshot.get('status', 'Accessibility status unavailable'),
+                                       scope, bool(snapshot.get('complete')),
+                                       len(snapshot.get('messages', ())))
+            self._message_source_active = False
             if not self._drag:
                 self.set_source(self._blank, [])
                 self.show_handle = True
                 self.update_mask()
-            self.status(snapshot.get('status', 'No message conversation is exposed.'))
+            retained = len(self.selected_ids)
+            suffix = (f' · {retained} selected messages retained in local history'
+                      if retained else '')
+            self.status(snapshot.get('status', 'No message conversation is exposed.') + suffix)
             return
+        self._message_source_active = True
         at = datetime.now(timezone.utc).isoformat()
-        self._pending_observations.extend(dict(scope=scope, message_id=message['id'],
+        observations = [dict(scope=scope, message_id=message['id'],
             text=message['text'], author=message.get('author',''),
-            source_time=message.get('source_time',''), source='discord-accessibility',
-            identity='exposed-channel-message-id', observed_at=at) for message in snapshot['messages'])
+            source_time=message.get('source_time',''),
+            source=message.get('source','discord-accessibility'),
+            identity=message.get('identity','exposed-channel-message-id'), observed_at=at,
+            accessible_details=message.get('accessible_details')) for message in snapshot['messages']]
+        # The whole visible batch reaches the private durable spool before any
+        # journal checkpoint or observation write is attempted.
+        try:
+            self._ensure_spool(raise_error=True)
+            self._spool.enqueue_many(observations)
+            self._spool_warning = ''
+            self._spool_warning_state = ''
+        except SpoolFull:
+            self._message_source_active = False
+            self._spool_warning_state = 'full'
+            self._spool_warning = ('The durable observation queue is full; the latest visible '
+                                   'snapshot was not queued and capture has paused.')
+            self.pause_capture()
+            self.status(self._spool_warning)
+            return
+        except Exception:
+            self._message_source_active = False
+            self._spool_warning_state = 'unavailable'
+            self._spool_warning = ('The durable observation queue could not save the latest '
+                                   'visible snapshot; capture has paused.')
+            self.pause_capture()
+            self.status(self._spool_warning)
+            return
+        self.record_capture_status(snapshot.get('status', 'Accessibility status unavailable'),
+                                   scope, bool(snapshot.get('complete')),
+                                   len(snapshot.get('messages', ())))
         if not self.flush_pending():
             return
         # Keep saving during a drag, but avoid replacing its geometry/state.
@@ -507,22 +763,153 @@ class DesktopSpellcursor(WrapCanvas):
             self.refresh_reading()
         else:
             self.update_mask()
-        self.status(f'{len(targets)} visible messages · {len(self.selected_ids)} selected · saved locally. '
+        visible_selected, retained_selected = self.selection_visibility
+        selection_state = (f'{visible_selected} selected here'
+                           + (f' · {retained_selected} selected offscreen and retained'
+                              if retained_selected else ''))
+        self.status(f'{len(targets)} visible messages · {selection_state} · saved locally. '
                     + ('' if snapshot.get('complete') else 'Partial accessibility read.'))
 
-    def flush_pending(self):
-        try:
-            while self._pending_observations:
-                self.journal.observe(**self._pending_observations[0])
-                self._pending_observations.popleft()
-        except Exception as error:
-            self.pause_capture()
-            self.status('Backup failed; unsaved observations retained. Start capture to retry: ' + str(error))
-            QToolTip.showText(self.mapToGlobal(self.handle_rect().center().toPoint()), self._status, self)
+    def _drag_index(self, point):
+        if self._generic_target:
+            x,y,w,h = self._generic_target['bounds']
+            origin = self.geometry().topLeft()
+            if QRectF(x-origin.x(),y-origin.y(),w,h).contains(point):
+                return -1
+        if not self._message_source_active:
+            return -1
+        return super()._drag_index(point)
+
+    def accept_element(self, target):
+        if not self._drag:
+            return
+        point = QCursor.pos()
+        target = target if target and QRectF(*target['bounds']).contains(point) else None
+        key = tuple(target.get(field, '') for field in ('role', 'name', 'description')) + tuple(target['bounds']) if target else None
+        changed = key != self._generic_key
+        self._generic_key = key
+        self._generic_target = target
+        if self._generic_target:
+            if changed:
+                self._start_feedback('catch')
+                label = ' · '.join(part for part in (target['role'], target['name']) if part)
+                self.status(f'Recognized {label}. Release for options; selected messages stay pinned.')
+            self._restore_drag_baseline()
+            local = self.mapFromGlobal(point)
+            self._free_center = QPointF(local)
+            self._morph(QRectF(local.x()-A['circleSize']/2,local.y()-A['circleSize']/2,
+                               A['circleSize'],A['circleSize']),wrapped=False)
+        self.update_mask()
+        self.update()
+
+    def _restore_drag_baseline(self):
+        """Keep a cross-app probe provisional; preserve the committed message intent."""
+        if not self._drag:
+            return
+        self._focus = self._drag['focus']
+        self._anchor = self._drag['anchor']
+        self._keyboard_focus = self._drag['keyboard_focus']
+        self.set_selected(self._drag['before'])
+
+    def _point_is_over_message(self, point):
+        if not self._message_source_active:
             return False
+        return any(self.screen_rect(target['bounds']).adjusted(
+            -A['acquirePx'], -A['acquirePx'], A['acquirePx'], A['acquirePx']).contains(point)
+            for target in self.targets)
+
+    def show_element_actions(self, target, point):
+        menu = QMenu(self)
+        menu.setTitle(target['name'] or target['role'] or 'Recognized element')
+        for label, value in (('Copy accessible name',target['name']),
+                             ('Copy role',target['role']),
+                             ('Copy description',target['description'])):
+            action = menu.addAction(label)
+            action.setEnabled(bool(value))
+            action.triggered.connect(lambda _checked=False, text=value: QApplication.clipboard().setText(text))
+        menu.exec(point)
+
+    def flush_pending(self):
+        if not self._ensure_spool():
+            return False
+        while True:
+            try:
+                pending = self._spool.peek()
+            except Exception:
+                self._spool_warning_state = 'unavailable'
+                self._spool_warning = 'The pending observation queue could not be read; capture is paused.'
+                self.pause_capture()
+                self.status(self._spool_warning)
+                return False
+            if pending is None:
+                self._spool_warning = ''
+                self._spool_warning_state = ''
+                self._spool_pending_count = 0
+                return True
+            sequence, observation = pending
+            try:
+                self.journal.observe(**observation)
+            except Exception as error:
+                self.pause_capture()
+                count = self._pending_count()
+                self._spool_pending_count = count or 0
+                self._spool_warning_state = 'journal' if count is not None else 'unavailable'
+                self._spool_warning = (
+                    f'{count} observation(s) remain durably queued locally; the journal write '
+                    'failed. Capture is paused.' if count is not None else
+                    'The journal write failed and the pending queue could not be verified.')
+                self.status(self._spool_warning + ' Start capture to retry: ' + str(error))
+                QToolTip.showText(self.mapToGlobal(self.handle_rect().center().toPoint()),
+                                  self.accessibleDescription(), self)
+                return False
+            try:
+                # A crash before this acknowledgement replays the identical
+                # observation; Journal.observe coalesces identical current state.
+                self._spool.acknowledge(sequence)
+            except Exception:
+                self._spool_warning_state = 'unavailable'
+                self._spool_pending_count = 0
+                self._spool_warning = ('The journal accepted an observation but the queue could '
+                                       'not acknowledge it; a retry may replay this identical row.')
+                self.pause_capture()
+                self.status(self._spool_warning)
+                return False
+
+    def _ensure_spool(self, *, raise_error=False):
+        if self._spool is None:
+            try:
+                self._spool = ObservationSpool(self._spool_path)
+                self._pending_observations = self._spool
+                self._spool_warning = ''
+                self._spool_warning_state = ''
+                self._spool_pending_count = 0
+            except Exception as error:
+                self._spool_warning = ('The durable observation queue is unavailable; '
+                                       'capture cannot safely continue until it is repaired.')
+                self._spool_warning_state = 'unavailable'
+                self._spool_pending_count = 0
+                if raise_error:
+                    raise SpoolError('durable observation queue is unavailable') from error
+                return False
+        return True
+
+    def recover_pending(self):
+        """Replay observations left queued by an earlier process lifetime."""
+        if not self._ensure_spool():
+            self.status(self._status)
+            return False
+        if not self.flush_pending():
+            return False
+        self._spool_warning = ''
+        self._spool_pending_count = 0
         return True
 
     def remember_selection(self, *_):
+        # Provisional hover states are visual only; persist the selection on drop.
+        if self._drag:
+            self.show_handle = not any(target['id'] in self._drag['before'] for target in self.targets)
+            self.update_mask()
+            return
         if self.scope and not self._loading:
             try:
                 self.journal.set_selected(self.scope, self.selected_ids)
@@ -544,24 +931,42 @@ class DesktopSpellcursor(WrapCanvas):
         return self.journal.selected_records(self.scope)
 
     def copy_selection(self):
-        records = self.selected_records()
-        if records:
-            QApplication.clipboard().setText(export_records(records, 'txt'))
+        try:
+            records = self.selected_records()
+            if not records:
+                self.status('Select messages before copying.')
+                return
+            text = export_records(records, 'txt')
+            QApplication.clipboard().setText(text)
             self.status(f'{len(records)} selected messages copied.')
+        except Exception as error:
+            self.status(f'Could not copy selection: {error}')
 
     def save_selection(self, format):
-        records = self.selected_records()
-        if not records:
-            self.status('Select messages before exporting.')
-            return
-        path, _ = QFileDialog.getSaveFileName(None, 'Export selected messages',
-                                             'spellcursor-selection.'+format, format.upper()+' (*.'+format+')')
-        if path:
-            try:
-                save_text(path, export_records(records, format), protected_path=self.journal.path)
+        try:
+            records = self.selected_records()
+            if not records:
+                self.status('Select messages before exporting.')
+                return
+            if format in ('json-notes', 'json-notes-crop'):
+                data = self.journal.export_selection(records, include_annotations=True,
+                    include_capture_evidence=format == 'json-notes-crop')
+                file_format = 'json'
+                title = ('Export selected messages with private notes'
+                         if format == 'json-notes' else
+                         'Export selected messages with private notes and OCR crop')
+            else:
+                data = export_records(records, format)
+                file_format = format
+                title = 'Export selected messages'
+            path, _ = QFileDialog.getSaveFileName(None, title,
+                                                 'spellcursor-selection.'+file_format,
+                                                 file_format.upper()+' (*.'+file_format+')')
+            if path:
+                save_text(path, data, protected_path=self.journal.path)
                 self.status(f'{len(records)} selected messages exported.')
-            except Exception as error:
-                QMessageBox.warning(None, 'Export failed', str(error))
+        except Exception as error:
+            self.status(f'Could not export selection: {error}')
 
     def show_message_notes(self, basis=None):
         if self.note_editor is not None and self.note_editor.isVisible():
@@ -589,35 +994,209 @@ class DesktopSpellcursor(WrapCanvas):
         self.history.raise_()
         self.history.activateWindow()
 
+    def erase_local_history(self):
+        answer = QMessageBox.question(
+            self.history, 'Erase all local Spellcursor history?',
+            'This permanently removes captured messages and revisions, notes, analysis, tags, '
+            'selections, capture records, and saved screenshot crops from this device. '
+            'Capture will pause. Export or back up anything you want to keep first.',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return False
+
+        self._ignore_snapshots_until_started = True
+        if self._owns_journal:
+            QSettings().setValue('captureEnabled', False)
+        if self.running:
+            self.pause_capture()
+        else:
+            self.source.stop()
+        try:
+            if not self._ensure_spool():
+                raise SpoolError('durable observation queue is unavailable')
+            self._spool.erase_history_atomically(self.journal)
+        except Exception as error:
+            self.history.refresh()
+            self.history.refresh_capture_status()
+            self.notes_window.refresh()
+            self.status(f'Could not erase local history; stored data was left intact: {error}')
+            return False
+
+        if self.note_editor is not None:
+            self.note_editor.hide()
+            self.note_editor.deleteLater()
+            self.note_editor = None
+        self._loading = True
+        try:
+            self.scope = ''
+            self._message_source_active = False
+            self._saved_selection = ()
+            self._anchor = None
+            self._focus = -1
+            self._keyboard_focus = False
+            self.set_source(self._blank, [], reset=True)
+            self.selecting = False
+            self.show_handle = True
+        finally:
+            self._loading = False
+        self.update_mask()
+        self.history.refresh()
+        self.history.refresh_capture_status()
+        self.notes_window.refresh()
+        self.status('Local Spellcursor history erased. Capture is paused; start it when you are ready.')
+        return True
+
     def show_snapshot(self):
         if self.snapshot_window is None:
             from .app import SpellcursorController
-            self.snapshot_window = SpellcursorController(standalone=False)
+            self.snapshot_window = SpellcursorController(standalone=False, journal=self.journal)
         self.snapshot_window.show()
         self.snapshot_window.capture_screen()
 
+    def _action_callbacks(self):
+        return {
+            'spellcursor.capture.toggle': lambda: self.pause_capture() if self.running else self.start_capture(),
+            'spellcursor.selection.mode': self.begin_selection,
+            'spellcursor.pass_through': self.end_selection,
+            'spellcursor.copy_selected': self.copy_selection,
+            'spellcursor.export_selected': lambda: self.save_selection('json'),
+            'spellcursor.message.notes': self.show_message_notes,
+            'spellcursor.notes.tags': self.show_notes,
+            'spellcursor.history.open': self.show_history,
+            'spellcursor.snapshot.capture': self.show_snapshot,
+            'spellcursor.reduce_motion.toggle': lambda: setattr(self, 'reduced_motion', not self.reduced_motion),
+            'spellcursor.quit': self.close,
+        }
+
+    def _install_action_shortcuts(self):
+        settings = QSettings()
+        try:
+            configured = json.loads(settings.value('actionShortcuts', '{}'))
+        except (TypeError, ValueError):
+            configured = {}
+        if not isinstance(configured, dict):
+            configured = {}
+        self._shortcut_bindings = {}
+        for action in self.extension_catalog.actions:
+            sequence = configured.get(action.id, action.default_shortcut or '')
+            if isinstance(sequence, str) and sequence.strip():
+                self._shortcut_bindings[action.id] = sequence.strip()
+        owners = {}
+        for action_id, sequence in self._shortcut_bindings.items():
+            owners.setdefault(QKeySequence(sequence).toString(QKeySequence.PortableText), []).append(action_id)
+        duplicate_sequences = {sequence for sequence, ids in owners.items() if len(ids) > 1}
+        self._shortcut_conflicts = [
+            f"{sequence}: " + ', '.join(owners[sequence]) for sequence in sorted(duplicate_sequences)
+        ]
+        self._shortcut_conflicts.extend(
+            f"{sequence}: reserved for Spellcursor selection/navigation"
+            for action_id, sequence in self._shortcut_bindings.items()
+            if ActionSettingsDialog.RESERVED_SHORTCUTS.get(
+                QKeySequence(sequence).toString(QKeySequence.PortableText), 'missing')
+                not in ('missing', action_id)
+        )
+        for shortcut in self._action_shortcuts:
+            shortcut.setEnabled(False)
+            shortcut.deleteLater()
+        self._action_shortcuts.clear()
+        callbacks = self._action_callbacks()
+        for action_id, sequence in self._shortcut_bindings.items():
+            normalized = QKeySequence(sequence).toString(QKeySequence.PortableText)
+            if normalized in duplicate_sequences or any(
+                    conflict.startswith(normalized + ':') for conflict in self._shortcut_conflicts):
+                continue
+            if action_id in callbacks:
+                callback = callbacks[action_id]
+            else:
+                extension_action = self._action_specs.get(action_id)
+                if extension_action is None or not hasattr(extension_action, 'workflow'):
+                    continue
+                callback = lambda item=extension_action: self._run_extension_action(item)
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.activated.connect(callback)
+            self._action_shortcuts.append(shortcut)
+
+    def _run_extension_action(self, action):
+        """Run a validated sequence of Spellcursor-owned actions after explicit invocation."""
+        if len(action.workflow) > 1:
+            answer = QMessageBox.question(
+                self, action.title, f"Run this sequence of {len(action.workflow)} Spellcursor actions?",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Yes:
+                return
+        callbacks = self._action_callbacks()
+        for command in action.workflow:
+            callback = callbacks.get(command)
+            if callback is None:
+                self.status(f'Action {action.title} contains an unavailable Spellcursor command.')
+                return
+            callback()
+
+    def action_preferences(self):
+        settings = QSettings()
+        order = settings.value('actionOrder', [], type=list)
+        hidden = settings.value('hiddenActions', [], type=list)
+        dialog = ActionSettingsDialog(
+            self.extension_catalog.actions, order=order, hidden=hidden,
+            shortcuts=self._shortcut_bindings,
+            diagnostics=self.extension_catalog.diagnostics,
+            shortcut_conflicts=self._shortcut_conflicts, parent=self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        if not values:
+            return
+        settings.setValue('actionOrder', values['order'])
+        settings.setValue('hiddenActions', values['hidden'])
+        settings.setValue('actionShortcuts', json.dumps(values['shortcuts'], sort_keys=True))
+        self._install_action_shortcuts()
+        if self.tray is not None:
+            self.tray.setContextMenu(self.build_menu())
+        self.status('Action layout and Spellcursor shortcuts saved.')
+
     def build_menu(self):
         menu = QMenu(self)
-        capture = menu.addAction('Start Discord capture + backup',
-                       lambda: self.pause_capture() if self.running else self.start_capture())
-        menu.aboutToShow.connect(lambda: capture.setText('Pause capture' if self.running else 'Start Discord capture + backup'))
-        menu.addAction('Select messages', self.begin_selection)
-        menu.addAction('Let clicks through', self.end_selection)
-        menu.addAction('Copy selected text', self.copy_selection)
-        exports = menu.addMenu('Export selected')
-        for format in ('txt','html','csv','json'):
-            exports.addAction(format.upper(), lambda _checked=False, f=format: self.save_selection(f))
-        menu.addAction('Message notes',lambda:self.show_message_notes())
-        menu.addAction('Notes & tags',self.show_notes)
-        menu.addAction('Local history and backups', self.show_history)
-        menu.addAction('Capture a frozen snapshot', self.show_snapshot)
-        motion = menu.addAction('Reduce motion')
-        motion.setCheckable(True)
-        motion.setChecked(self.reduced_motion)
-        menu.aboutToShow.connect(lambda: motion.setChecked(self.reduced_motion))
-        motion.toggled.connect(lambda value: setattr(self,'reduced_motion',value))
+        settings = QSettings()
+        order = settings.value('actionOrder', [], type=list)
+        hidden = set(settings.value('hiddenActions', [], type=list))
+        ids = [item for item in order if item in self._action_specs]
+        ids.extend(item for item in self._action_specs if item not in ids)
+        callbacks = self._action_callbacks()
+        for action_id in ids:
+            if action_id in hidden:
+                continue
+            action = self._action_specs[action_id]
+            if action_id == 'spellcursor.export_selected':
+                exports = menu.addMenu(action.title)
+                for format, label in (('txt', 'TXT'), ('html', 'HTML'),
+                                      ('csv', 'CSV'), ('json', 'JSON'),
+                                      ('json-notes', 'JSON + private notes'),
+                                      ('json-notes-crop', 'JSON + notes + OCR crop')):
+                    item = exports.addAction(label,
+                        lambda _checked=False, f=format: self.save_selection(f))
+                    if format == 'json-notes':
+                        item.setToolTip('Includes private notes, analysis, focus, parked thoughts, tags and observed revisions.')
+                    elif format == 'json-notes-crop':
+                        item.setToolTip('Includes saved screenshot crop pixels, which may show surrounding unselected content.')
+                continue
+            if action_id in callbacks:
+                item = menu.addAction(action.title, callbacks[action_id])
+                if action_id == 'spellcursor.capture.toggle':
+                    menu.aboutToShow.connect(lambda target=item: target.setText(
+                        'Pause capture' if self.running else 'Start visible app capture'))
+                elif action_id == 'spellcursor.reduce_motion.toggle':
+                    item.setCheckable(True)
+                    item.setChecked(self.reduced_motion)
+                    menu.aboutToShow.connect(lambda target=item: target.setChecked(self.reduced_motion))
+                continue
+            if hasattr(action, 'workflow'):
+                item = menu.addAction(action.display_title)
+                item.setToolTip(f'{action.description}\n\n{action.compatibility_detail}')
+                item.triggered.connect(
+                    lambda _checked=False, target=action: self._run_extension_action(target))
         menu.addSeparator()
-        menu.addAction('Quit Spellcursor', self.close)
+        menu.addAction('Actions and shortcuts…', self.action_preferences)
         return menu
 
     def menu(self, point):
@@ -628,8 +1207,10 @@ class DesktopSpellcursor(WrapCanvas):
     def begin_selection(self):
         self.selecting = True
         self.update_mask()
-        self.activateWindow()
-        self.setFocus()
+        # Tray/menu activation only arms the pointer mask. Avoid moving focus
+        # away from the current app until the user actually interacts with Spellcursor.
+        # A pointer press continues through WrapCanvas.mousePressEvent, which
+        # assigns Spellcursor focus for in-mode keyboard navigation and shortcuts.
         self.status('Selection mode · Ctrl toggles, Shift extends. Escape returns clicks to Discord.')
 
     def end_selection(self):
@@ -657,18 +1238,37 @@ class DesktopSpellcursor(WrapCanvas):
         on_selection = self._drag is not None and (self._drag['edge'] is not None
             or any(self.run_rect(run).adjusted(-9,-9,9,9).contains(self._press)
                    for run in self.selected_runs()))
+        target = self._generic_target if self._drag and self._drag_index(event.position()) < 0 else None
         super().mouseReleaseEvent(event)
+        if hasattr(self.source,'cancel_element_probe'):
+            self.source.cancel_element_probe()
         if stationary and free and not on_selection:
             self.set_selected([])
         if self._press is not None and free and not stationary:
             self.place_handle(event.position()-QPointF(23,23))
             if self._owns_journal:
                 QSettings().setValue('handlePosition', self.handle_position)
+        self._generic_target = None
+        self._generic_key = None
+        if target and not stationary:
+            self.show_element_actions(target,event.globalPosition().toPoint())
         self.update_mask()
         self.update()
         self._press = None
 
     def mouseMoveEvent(self, event):
+        if self._drag and hasattr(self.source,'request_element'):
+            self.source.request_element(event.globalPosition().toPoint())
+            if self._generic_target:
+                x,y,w,h = self._generic_target['bounds']
+                if not QRectF(x,y,w,h).contains(event.globalPosition()):
+                    self._generic_target = None
+                    self._generic_key = None
+        # A message hover is only a preview until release. As soon as the
+        # pointer leaves the exposed rows, put back the exact saved selection
+        # and let the point probe continue over the other application.
+        if self._drag and self._drag['moved'] and not self._point_is_over_message(event.position()):
+            self._restore_drag_baseline()
         super().mouseMoveEvent(event)
         if self._drag:
             self.show_handle = self._hover < 0
@@ -696,29 +1296,40 @@ class DesktopSpellcursor(WrapCanvas):
             event.accept()
 
     def closeEvent(self, event):
+        if self.snapshot_window is not None and not self.snapshot_window.close():
+            event.ignore()
+            return
         if self.note_editor is not None and self.note_editor.isVisible() and not self.note_editor.close():
             event.ignore();return
         if not self.notes_window.close():
             event.ignore();return
-        if self._pending_observations and not self.flush_pending():
-            QMessageBox.warning(None, 'Unsaved observations',
-                'The pending backup could not be saved. Free storage or fix the database permissions, then retry.')
-            event.ignore()
-            return
+        queued = self._pending_count()
+        if queued and not self.flush_pending():
+            if self._spool is not None and self._spool_warning_state == 'journal' and self._pending_count() is not None:
+                QMessageBox.warning(None, 'Backup recovery pending',
+                    f'{self._pending_count()} observation(s) remain in the private local recovery queue. '
+                    'Spellcursor will retry them the next time it starts.')
+            else:
+                QMessageBox.warning(None, 'Backup queue unavailable',
+                    'Spellcursor could not verify the pending recovery queue. The latest visible snapshot '
+                    'may not have been retained.')
         self.animation.stop()
         self.feedback.stop()
         self._toolbar_delay.stop()
         self._toolbar_fade.stop()
         self.shade.animation.stop()
         self.source.stop()
+        if self.running:
+            self.running = False
+            self.finish_capture_session('Spellcursor closed; automatic resume enabled')
         if self.tray is not None:
             self.tray.hide()
         self.source.snapshot_ready.disconnect(self.accept_snapshot)
         self.history.close()
         self.shade.close()
-        if self.snapshot_window is not None:
-            self.snapshot_window.close()
         if self._owns_journal:
             self.journal.close()
             QApplication.instance().quit()
+        if self._spool is not None:
+            self._spool.close()
         event.accept()

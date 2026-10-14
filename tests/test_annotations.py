@@ -26,7 +26,7 @@ def test_workspace_archive_roundtrip_and_conflicting_import_are_atomic(tmp_path)
     j=Journal(tmp_path/'source.sqlite');v=j.observe('room','1','Message')
     j.save_annotation('room','1',v,notes='Keep',tags=['group'])
     data=j.export_archive();parsed=json.loads(data)
-    assert parsed['schema_version']==2
+    assert parsed['schema_version']==3
     restored=Journal(tmp_path/'restored.sqlite');restored.import_json(data)
     assert restored.annotations()==j.annotations()
     assert restored.import_json(data)==0

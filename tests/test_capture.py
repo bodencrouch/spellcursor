@@ -2,9 +2,9 @@ from pathlib import Path
 import gc
 
 import pytest
-from PySide6.QtTest import QTest
-from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
+from qtpy.QtTest import QTest
+from qtpy.QtGui import QImage
+from qtpy.QtWidgets import QApplication
 
 from lens.capture import PortalCapture, _PortalRequest, load_local_image
 

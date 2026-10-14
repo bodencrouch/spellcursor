@@ -6,8 +6,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
-from PySide6.QtGui import QImage
+from qtpy.QtCore import QObject, QProcess, QTimer, Signal
+from qtpy.QtGui import QImage
 
 from .model import PixelRect, RecognizedRow
 

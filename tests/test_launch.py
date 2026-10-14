@@ -11,9 +11,9 @@ def test_launcher_works_outside_project():
     assert result.stdout.strip() == "Lens 0.1.0"
 
 
-def test_launcher_reports_missing_pyside():
+def test_launcher_reports_missing_qt_binding():
     env = os.environ | {"LENS_PYTHON": "/bin/false"}
     result = subprocess.run([ROOT / "scripts/run-lens", "--version"], cwd="/tmp",
                             env=env, text=True, capture_output=True)
     assert result.returncode == 1
-    assert "requires Python 3.11+ and PySide6" in result.stderr
+    assert "requires Python 3.11+, QtPy, and a supported Qt binding" in result.stderr

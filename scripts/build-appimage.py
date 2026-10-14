@@ -6,9 +6,16 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / "build" / "appimage"
+BUILD = Path(os.environ.get("LENS_BUILD_DIR", ROOT / "build" / "appimage")).expanduser().resolve()
 APPDIR = BUILD / "Lens.AppDir"
-DIST = BUILD / "dist"
+DIST = APPDIR / "usr" / "lib"
+OUTPUT = Path(os.environ.get(
+    "LENS_APPIMAGE_OUTPUT", ROOT / "dist" / "Lens-0.1.0-x86_64.AppImage"
+)).expanduser().resolve()
+PYTHON = Path(os.environ.get("LENS_PYTHON", ROOT / ".venv/bin/python")).expanduser().absolute()
+APPIMAGETOOL = Path(os.environ.get(
+    "LENS_APPIMAGETOOL", ROOT / "build/tools/appimagetool.AppImage"
+)).expanduser().resolve()
 
 
 def run(*args, env=None):
@@ -18,25 +25,64 @@ def run(*args, env=None):
 def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("BASH_FUNC_")}
     env["PYTHONNOUSERSITE"] = "1"
+    # The Linux AppImage currently ships PySide6. Source builds can select any
+    # QtPy-supported binding independently with QT_API.
+    env["QT_API"] = "pyside6"
+    if not PYTHON.is_file() or not os.access(PYTHON, os.X_OK):
+        raise RuntimeError(f"LENS_PYTHON is not an executable file: {PYTHON}")
+    run(str(PYTHON), "-c",
+        "import qtpy; assert qtpy.API_NAME == 'PySide6', f'AppImage requires PySide6, got {qtpy.API_NAME}'",
+        env=env)
+    if not APPIMAGETOOL.is_file() or not os.access(APPIMAGETOOL, os.X_OK):
+        raise RuntimeError(f"LENS_APPIMAGETOOL is not an executable file: {APPIMAGETOOL}")
     shutil.rmtree(BUILD, ignore_errors=True)
     BUILD.mkdir(parents=True)
-    run(str(ROOT / ".venv/bin/python"), "-m", "PyInstaller", "--noconfirm", "--clean",
+    run(str(PYTHON), "-m", "PyInstaller", "--noconfirm", "--clean",
         "--onedir", "--name", "lens", "--paths", "src",
         "--add-binary", "/usr/bin/tesseract:.",
         "--add-data", "/usr/share/tesseract/tessdata:tessdata",
-        "--add-data", "src/lens/assets:lens/assets",
+        "--add-data", f"{ROOT / 'src/lens/assets'}:lens/assets",
         "--distpath", str(DIST), "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD), "packaging/lens-entry.py", env=env)
-    (APPDIR / "usr/lib").mkdir(parents=True)
-    shutil.copytree(DIST / "lens", APPDIR / "usr/lib/lens", dirs_exist_ok=True)
+    plugin_source = Path(os.environ.get("LENS_QT_PLUGIN_DIR", "")).expanduser()
+    plugin_destination = APPDIR / "usr/lib/lens/_internal/PySide6/Qt/plugins"
+    if plugin_source.is_dir():
+        for family in ("platforms", "imageformats", "iconengines", "platformthemes",
+                       "styles", "xcbglintegrations"):
+            source = plugin_source / family
+            if source.is_dir():
+                shutil.copytree(source, plugin_destination / family, dirs_exist_ok=True)
+    qt_library_source = Path(os.environ.get("LENS_QT_LIBRARY_DIR", "")).expanduser()
+    internal = APPDIR / "usr/lib/lens/_internal"
+    if qt_library_source.is_dir():
+        library = qt_library_source / "libQt6XcbQpa.so.6"
+        destination = internal / library.name
+        if library.is_file() and not destination.exists() and not destination.is_symlink():
+            shutil.copy2(library, destination)
+    platform_plugins = list((plugin_destination / "platforms").glob("*.so"))
+    if not platform_plugins:
+        raise RuntimeError(
+            "PyInstaller collected no Qt platform plugins; set LENS_QT_PLUGIN_DIR "
+            "to the plugin directory matching the selected PySide6 runtime"
+        )
+    if ((plugin_destination / "platforms/libqxcb.so").is_file()
+            and not (internal / "libQt6XcbQpa.so.6").is_file()):
+        raise RuntimeError(
+            "The Qt XCB platform plugin is present without libQt6XcbQpa; set "
+            "LENS_QT_LIBRARY_DIR to the matching Qt library directory"
+        )
+    (APPDIR / "usr/lib").mkdir(parents=True, exist_ok=True)
     for name in ("AppRun", "lens.desktop", "lens.svg"):
         shutil.copy2(ROOT / "packaging" / name, APPDIR / name)
     (APPDIR / "AppRun").chmod(0o755)
-    output = ROOT / "dist" / "Lens-0.1.0-x86_64.AppImage"
+    executable = APPDIR / "usr/lib/lens/lens"
+    if not executable.is_file() or executable.stat().st_size == 0:
+        raise RuntimeError("PyInstaller produced no Lens executable in the AppDir")
+    output = OUTPUT
     output.parent.mkdir(exist_ok=True)
     output.unlink(missing_ok=True)
     env["ARCH"] = "x86_64"
-    run(str(ROOT / "build/tools/appimagetool.AppImage"), "--appimage-extract-and-run",
+    run(str(APPIMAGETOOL), "--appimage-extract-and-run",
         str(APPDIR), str(output), env=env)
     print(output)
 

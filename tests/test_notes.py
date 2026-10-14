@@ -1,6 +1,6 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
-from PySide6.QtWidgets import QApplication, QMessageBox
+from qtpy.QtWidgets import QApplication, QMessageBox
 from lens.journal import Journal
 from lens.notes import NoteEditor, NotesWindow, export_notes, import_notes
 

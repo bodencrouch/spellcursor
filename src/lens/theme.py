@@ -21,7 +21,7 @@ QToolTip { color: #EDF5FA; background: #232D3A; border: 1px solid #6ED8ED; }
 
 
 def apply_theme(application):
-    from PySide6.QtGui import QColor, QPalette
+    from qtpy.QtGui import QColor, QPalette
     application.setStyle("Fusion")
     palette = QPalette()
     for role, color in ((QPalette.Window, "#171D26"), (QPalette.WindowText, "#EDF5FA"),

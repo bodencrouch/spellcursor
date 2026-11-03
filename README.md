@@ -73,3 +73,11 @@ Windows, macOS, GNOME, WhatsApp, Facebook Messenger and Matrix support remain ro
 The matching interaction study is in `prototypes/message-wrap/`. Serve that directory locally and run `node prototypes/message-wrap/selection-check.cjs` for its selection and journal checks. Its sidebar is a test workbench; the native companion stays collapsed on the desktop.
 
 The prototype and desktop overlay load the same `src/lens/assets/wrap.json` appearance contract: resting diameter, wrap radius, colors, acquisition/release margins, toolbar dimensions and animation timings. Magnify overlays captured text inside the wrap in both versions; it does not change the source app’s layout. Browser and software Qt rasterization can produce small differences in glow and fractional pixel rounding.
+
+## Floating frozen-screenshot prototype
+
+Run `scripts/run-frozen-lens` for a compact Lens control that explicitly requests
+one screenshot, then places the draggable/resizable Lens over an owned frozen
+review window. No capture starts on launch and nothing is continuously monitored.
+See [the frozen overlay guide](docs/FROZEN_OVERLAY.md) for scope, source launch,
+privacy boundaries and validation limits. The regular `lens` app is unchanged.

@@ -1,6 +1,6 @@
-"""Experimental portal adapter; an audited PortalTransport is still required.
+"""Experimental portal adapter with an optional DBusPortalTransport integration.
 
-No concrete D-Bus transport is shipped. Import/construction cannot prompt or inject.
+Import/construction cannot prompt or inject.
 Only the portal Notify route is used; never attach an EIS-connected session here.
 """
 from dataclasses import dataclass

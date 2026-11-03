@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+if [ "${1:-}" = "--help" ]; then
+    echo 'Usage: run-frozen-spellcursor'
+    echo 'Launch the floating Spellcursor control. No screenshot is requested until you click Request screenshot.'
+    echo 'Review uses frozen pixels, local OCR and separately approved selected-text extensions.'
+    exit 0
+fi
+if [ "$#" -ne 0 ]; then
+    echo 'Unexpected arguments. Use --help.' >&2
+    exit 2
+fi
+if [ -n "${SPELLCURSOR_PYTHON:-}" ]; then
+    PYTHON="$SPELLCURSOR_PYTHON"
+elif [ -x "$ROOT/.venv/bin/python" ]; then
+    PYTHON="$ROOT/.venv/bin/python"
+else
+    PYTHON="/usr/bin/python3"
+fi
+if ! "$PYTHON" -c 'import qtpy; from qtpy.QtWidgets import QApplication' >/dev/null 2>&1; then
+    echo 'Spellcursor requires Python 3.11+, QtPy and a supported Qt binding.' >&2
+    exit 1
+fi
+PYTHONPATH="$ROOT/src:$ROOT/examples${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" "$ROOT/examples/floating_portal_spellcursor.py"

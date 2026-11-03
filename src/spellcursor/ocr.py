@@ -6,10 +6,13 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from qtpy.QtCore import QObject, QProcess, QTimer, Signal
+from qtpy.QtCore import QCoreApplication, QObject, QProcess, QTimer, Signal
 from qtpy.QtGui import QImage
 
 from .model import PixelRect, RecognizedRow
+
+
+_RETIRED_READERS = set()
 
 
 class TesseractOcr(QObject):
@@ -26,8 +29,11 @@ class TesseractOcr(QObject):
         self._process: QProcess | None = None
         self._jobs = {}
         self._pending_cleanup = {}
+        self._retired = False
 
     def recognize(self, image: QImage, capture_id: str, source_bounds: PixelRect, generation: int) -> None:
+        if self._retired:
+            return
         self.cancel()
         executable = shutil.which("tesseract")
         if executable is None:
@@ -65,6 +71,39 @@ class TesseractOcr(QObject):
         generation = job[1]
         self.cancelled.emit(generation)
 
+    def retire(self) -> None:
+        """Cancel and release after native processes stop, not with the UI parent.
+
+        A killed QProcess can still emit error/finished asynchronously. Keep its
+        reader alive through those callbacks and temporary-file disposal.
+        """
+        if self._retired:
+            return
+        self._retired = True
+        self.setParent(None)
+        _RETIRED_READERS.add(self)
+        application = QCoreApplication.instance()
+        if application is not None:
+            application.aboutToQuit.connect(self.shutdown)
+        self.cancel()
+        self._retire_if_idle()
+
+    def _retire_if_idle(self) -> None:
+        if self._retired and not self._jobs and not self._pending_cleanup:
+            _RETIRED_READERS.discard(self)
+            self.deleteLater()
+
+    def shutdown(self) -> None:
+        """Drain cancellation during application shutdown while Qt still exists."""
+        self.cancel()
+        for process in list(self._jobs):
+            process.kill()
+            process.waitForFinished(1000)
+            if process in self._jobs and process.state() == QProcess.NotRunning:
+                self._cleanup(process)
+        for key in list(self._pending_cleanup):
+            self._dispose(key)
+
     def _finished(self, process: QProcess, exit_code: int, _status) -> None:
         job = self._jobs.get(process)
         if job is None:
@@ -86,7 +125,14 @@ class TesseractOcr(QObject):
 
     def _process_error(self, process: QProcess, _error) -> None:
         job = self._jobs.get(process)
-        if job is None or job[4] or process.state() != QProcess.NotRunning:
+        if job is None or process.state() != QProcess.NotRunning:
+            return
+        if job[4]:
+            # FailedToStart has no finished signal; cancellation must still
+            # remove its input PNG, timer and process bookkeeping.
+            if process is self._process:
+                self._process = None
+            self._cleanup(process)
             return
         job[4] = True
         generation = job[1]
@@ -125,6 +171,7 @@ class TesseractOcr(QObject):
         timer.timeout.disconnect()
         process.deleteLater()
         timer.deleteLater()
+        self._retire_if_idle()
 
 
 def parse_tsv(tsv: str, capture_id: str, offset_x: int = 0, offset_y: int = 0,

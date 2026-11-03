@@ -4,8 +4,7 @@ from qtpy.QtCore import Qt, QRect, Signal
 from qtpy.QtGui import QColor, QPainter, QPen
 from qtpy.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLayout,
                             QHBoxLayout, QMessageBox, QScrollArea)
-from spellcursor.live_x11 import LiveX11Region
-from spellcursor.screen_capture import x11_capability
+from spellcursor.live_capture import LiveCaptureSource, create_live_source
 
 
 class RegionPicker(QWidget):
@@ -54,7 +53,7 @@ class RegionPicker(QWidget):
 class LiveSpellcursor(QWidget):
     closed = Signal()
 
-    def __init__(self):
+    def __init__(self, *, source: LiveCaptureSource | None = None):
         super().__init__(None, Qt.WindowStaysOnTopHint)
         self.setWindowTitle('Spellcursor • LIVE X11 magnifier • stopped')
         self.resize(460, 360)
@@ -83,14 +82,14 @@ class LiveSpellcursor(QWidget):
         scroll.setWidget(self.preview)
         scroll.setWidgetResizable(False)
         layout.addWidget(scroll)
-        self.stream = LiveX11Region(self)
+        self.stream = source if source is not None else create_live_source('x11-region', self)
         self.stream.frame.connect(self.show_frame)
         self.stream.stopped.connect(self.clear_frame)
         self.choose.clicked.connect(self.choose_area)
         self.start_button.clicked.connect(self.start_live)
         self.stop_button.clicked.connect(lambda: self.stream.stop())
         self.start_button.setEnabled(False)
-        capability = x11_capability()
+        capability = self.stream.capability()
         if not capability.implemented:
             self.choose.setEnabled(False)
             self.status.setText(capability.detail)
@@ -120,7 +119,7 @@ class LiveSpellcursor(QWidget):
         self.stream.stop()
         if self.region.isEmpty():
             return
-        if self.frameGeometry().intersects(self.region):
+        if self.source_overlaps_viewer(self.region):
             self.status.setText('Move this Spellcursor window outside the selected source area first.')
             return
         answer = QMessageBox.question(
@@ -140,10 +139,14 @@ class LiveSpellcursor(QWidget):
 
     def blocked(self, region):
         return (self._closed or not self.isVisible() or self.isMinimized() or
+                self.source_overlaps_viewer(region))
+
+    def source_overlaps_viewer(self, region):
+        return (not self.stream.excludes_overlay and
                 self.frameGeometry().intersects(region))
 
     def show_frame(self, pixmap):
-        if self._closed or not self.stream.timer.isActive():
+        if self._closed or not self.stream.is_active():
             return
         enlarged = pixmap.scaled(pixmap.width() * 2, pixmap.height() * 2,
                                  Qt.KeepAspectRatio, Qt.FastTransformation)
@@ -191,3 +194,4 @@ def main():
 
 if __name__ == '__main__':
     raise SystemExit(main())
+

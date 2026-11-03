@@ -1,10 +1,11 @@
 """Opt-in X11 region stream. Import/construction never capture screen pixels."""
 from qtpy.QtCore import QObject, QRect, QTimer, Signal
 from qtpy.QtGui import QGuiApplication
-from .screen_capture import x11_capability
+from .screen_capture import CaptureCapability, x11_capability
 
 
 class LiveX11Region(QObject):
+    excludes_overlay = False
     frame = Signal(object)
     stopped = Signal(str)
 
@@ -17,11 +18,24 @@ class LiveX11Region(QObject):
         self.screen = None
         self.blocked = None
 
+    def capability(self):
+        eligibility = x11_capability()
+        return CaptureCapability(
+            'x11-region', eligibility.implemented, 'selected-screen-rectangle',
+            'Explicit live X11 region capture, up to 5 fps, without a system picker. '
+            'The viewer cannot overlap its source.' if eligibility.implemented
+            else eligibility.detail,
+            continuous=True, desktop_coordinates=True,
+        )
+
+    def is_active(self):
+        return self.timer.isActive()
+
     def start(self, region, *, explicitly_approved=False, blocked=None):
         self.stop('Stopped')
         if not explicitly_approved:
             return False
-        capability = x11_capability()
+        capability = self.capability()
         if not capability.implemented:
             self.stopped.emit(capability.detail)
             return False
@@ -52,7 +66,7 @@ class LiveX11Region(QObject):
         if not self.timer.isActive():
             return
         try:
-            capability = x11_capability()
+            capability = self.capability()
             screens = QGuiApplication.screens()
             if (not capability.implemented or len(screens) != 1 or
                     screens[0] is not self.screen or
@@ -72,3 +86,4 @@ class LiveX11Region(QObject):
             self.frame.emit(pixmap)
         except (RuntimeError, ValueError) as error:
             self.stop('Live capture stopped: ' + str(error))
+

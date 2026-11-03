@@ -14,6 +14,15 @@ The code retains only the current displayed magnified frame, replaces it on each
 
 ## Intentional first-version limits
 
+The host now consumes the small `LiveCaptureSource` contract in
+`lens.live_capture`, rather than reaching into an X11 timer. Backend selection
+is explicit and unknown backends fail closed; the default remains `x11-region`.
+The contract exposes whether a source can exclude the Lens window from its
+capture. X11 reports false, so overlap still stops capture. A future compositor
+backend must actually implement exclusion before enabling an over-source lens;
+this seam alone does not provide an over-source overlay or another platform.
+The current viewer and its consent copy remain X11-specific.
+
 - Native Linux Qt xcb/X11 only, exactly one screen, device scale 1.0. Known Wayland sessions, Qt offscreen and multiple monitors fail closed.
 - Source minimum 16×16 and maximum 2 megapixels; no cursor following or source dragging while live. Select again to move the source.
 - Separate floating viewer beside the source. This is live magnification, but not a transparent lens placed directly over the source. Overlap stops capture to avoid recursive feedback. A same-location transparent magnifier needs compositor-level exclusion/capture integration.
@@ -25,3 +34,4 @@ The code retains only the current displayed magnified frame, replaces it on each
 The prior brief authorized cloud X11 run showed a 2× frame and stop/clear, but multiple changing frames were not independently observed. This bundled integration used only quick inline checks and compilation, with capture methods forbidden during checks; no automated test files/suites or additional capture. Switching to another mode or closing the accessibility control stops/clears the embedded live viewer. Closing the viewer does not quit the main Discord Lens app. Multi-frame freshness and broader compositor behavior remain unverified.
 
 Before an assistant starts it on a real desktop, obtain approval for ongoing capture of the specifically chosen visible region at up to 5 fps until stopped, including any private material appearing there. One earlier single screenshot approval is not approval for this stream. The in-app per-run warning remains required.
+

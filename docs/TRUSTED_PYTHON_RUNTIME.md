@@ -167,17 +167,26 @@ Implementation references:
 - https://pyinstaller.org/en/stable/advanced-topics.html
 
 Current verification (November 3, 2026): a real Linux x86-64 AppImage was built
-with temporary PyInstaller 6.22.3 and official AppImage tools. The extracted
-worker passes synthetic granted/denied text checks; a separately frozen Qt
-validation executable passes exact-source, initially unchecked consent and
-repeated deny/approve/deny tests. The AppImage's version check passes.
+with temporary PyInstaller 6.22.3 and official AppImage tools. A first Python
+3.12 build exposed missing PyGObject in the legacy full self-test. The corrected
+build uses the existing system Python 3.13/PyGObject and a matching official
+Debian AT-SPI typelib/library pair in a private temporary prefix. The actual
+AppImage built-in full self-test now passes under an offscreen environment.
+The extracted worker also passes synthetic grant, denial, limit, timeout and
+cancellation checks, with exact reviewable source equality. These are synthetic
+checks, not live desktop capture or clean-machine/distro compatibility proof.
 
-The legacy full self-test currently fails at `import gi`: this build's Python
-3.12 environment lacked PyGObject. System Python 3.13 has PyGObject but lacks
-the Atspi-2.0 typelib. This artifact is therefore a worker/packaging validation
-build, not a fully validated desktop release. Live capture, normal FUSE launch,
-clean-machine and other-distribution acceptance remain unverified.
+The GUI build now preflights the Atspi 2.0 namespace and uses project hooks to
+collect its typelib, shared library and GI dependencies. Missing Atspi fails
+before producing another incomplete package. Use a build Python whose native
+PyGObject extension matches its Python ABI; do not copy a cp313 extension into
+a Python 3.12 build. Existing PyInstaller hooks cover GLib/GObject/DBus dependencies.
 
 For distribution-specific Tesseract locations set `LENS_TESSDATA_DIR`. Set
 `LENS_APPIMAGE_RUNTIME` to a verified official runtime file to avoid fetching a
 moving runtime during packaging. Missing configured inputs fail before builds.
+A private AT-SPI build prefix may be supplied through process-local
+`GI_TYPELIB_PATH` and `LD_LIBRARY_PATH` while building; those are not required
+from that prefix when running the final AppImage. System installation is not
+required. Verify official package signatures/checksums and matching versions
+before using new build inputs.

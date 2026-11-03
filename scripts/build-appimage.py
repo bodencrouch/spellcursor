@@ -38,6 +38,9 @@ def main():
     run(str(PYTHON), "-c",
         "import qtpy; assert qtpy.API_NAME == 'PySide6', f'AppImage requires PySide6, got {qtpy.API_NAME}'",
         env=env)
+    run(str(PYTHON), "-c",
+        "import gi; gi.require_version('Atspi', '2.0'); from gi.repository import Atspi; "
+        "assert Atspi.CoordType.SCREEN is not None", env=env)
     if not APPIMAGETOOL.is_file() or not os.access(APPIMAGETOOL, os.X_OK):
         raise RuntimeError(f"LENS_APPIMAGETOOL is not an executable file: {APPIMAGETOOL}")
     if not TESSDATA.is_dir():
@@ -48,6 +51,7 @@ def main():
     BUILD.mkdir(parents=True)
     run(str(PYTHON), "-m", "PyInstaller", "--noconfirm", "--clean",
         "--onedir", "--name", "lens", "--paths", "src",
+        "--additional-hooks-dir", str(ROOT / "packaging/hooks"),
         "--add-binary", "/usr/bin/tesseract:.",
         "--add-data", f"{TESSDATA}:tessdata",
         "--add-data", f"{ROOT / 'src/lens/assets'}:lens/assets",

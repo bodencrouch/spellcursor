@@ -211,3 +211,46 @@ def test_build_can_pin_appimage_runtime_and_configure_language_data(tmp_path, mo
     assert package[package.index("--runtime-file") + 1] == str(runtime)
     gui = next(args for args in calls if "PyInstaller" in args)
     assert str(tmp_path) + ":tessdata" in gui
+
+
+def load_atspi_hook(monkeypatch, available):
+    import runpy
+    import types
+    from unittest.mock import Mock
+    for name in ('PyInstaller', 'PyInstaller.utils', 'PyInstaller.utils.hooks',
+                 'PyInstaller.utils.hooks.gi'):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    info = Mock(available=available)
+    info.collect_typelib_data.return_value = (['library'], ['typelib'], ['gi.repository.GObject'])
+    factory = Mock(return_value=info)
+    sys.modules['PyInstaller.utils.hooks.gi'].GiModuleInfo = factory
+    hook = runpy.run_path(str(ROOT / 'packaging/hooks/hook-gi.repository.Atspi.py'))
+    return hook['hook'], factory
+
+
+def test_atspi_hook_collects_library_typelib_and_dependencies(monkeypatch):
+    from unittest.mock import Mock
+    hook, factory = load_atspi_hook(monkeypatch, True)
+    api = Mock()
+    hook(api)
+    factory.assert_called_once_with('Atspi', '2.0')
+    api.add_binaries.assert_called_once_with(['library'])
+    api.add_datas.assert_called_once_with(['typelib'])
+    api.add_imports.assert_called_once_with('gi.repository.GObject')
+
+
+def test_atspi_hook_fails_closed_when_namespace_unavailable(monkeypatch):
+    from unittest.mock import Mock
+    hook, factory = load_atspi_hook(monkeypatch, False)
+    with pytest.raises(RuntimeError, match='typelib unavailable'):
+        hook(Mock())
+    factory.return_value.collect_typelib_data.assert_not_called()
+
+
+def test_atspi_pre_hook_marks_dynamic_runtime_module():
+    import runpy
+    from unittest.mock import Mock
+    hook = runpy.run_path(str(ROOT / 'packaging/hooks/pre_safe_import_module/hook-gi.repository.Atspi.py'))
+    api = Mock(module_name='gi.repository.Atspi')
+    hook['pre_safe_import_module'](api)
+    api.add_runtime_module.assert_called_once_with('gi.repository.Atspi')

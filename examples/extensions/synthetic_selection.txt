@@ -1,0 +1,6 @@
+Lens selected-text starter
+
+This is synthetic example text, not a captured screen.
+Use the host's Larger and Smaller buttons to change the preview font.
+Unicode is preserved: café, 日本語, 👩🏽‍💻.
+Literal markup is just text: <b>not HTML</b>.

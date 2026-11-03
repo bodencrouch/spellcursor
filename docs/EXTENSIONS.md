@@ -49,3 +49,49 @@ Future executable add-ons would need a separate process boundary plus an operati
 ## Ecosystem design references
 
 Lens follows several established extension-platform practices: explicit API compatibility and contribution metadata in [VS Code extension manifests](https://code.visualstudio.com/api/references/extension-manifest), lazy and isolated execution guidance in the [VS Code extension host](https://code.visualstudio.com/api/advanced-topics/extension-host), incremental access grants in [Chrome's permission model](https://developer.chrome.com/docs/extensions/develop/concepts/declare-permissions), and ongoing signing and review in [Firefox's add-on distribution process](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/). These are design references, not claims that Lens already has their marketplace, signing, or sandbox infrastructure.
+
+## Declarative drag-over reactions
+
+An action may optionally declare both `target_roles` and `reaction_label`:
+
+```json
+{
+  "id": "example.controls.notes",
+  "title": "Open notes",
+  "description": "Open Lens's local notes workspace.",
+  "workflow": ["lens.notes.tags"],
+  "target_roles": ["push button", "button"],
+  "reaction_label": "Release for local notes"
+}
+```
+
+These fields must appear together. Roles are 1–16 unique, non-empty strings,
+maximum 64 characters each, matched exactly after trimming and case folding.
+The reaction label is plain text, maximum 72 characters. Invalid metadata
+isolates/disables that package with a diagnostic. Existing version-1 manifests
+without either field remain compatible and produce no custom drag reaction.
+
+The core paints a shared accent outline and displays the first matching
+reaction label. User action ordering chooses the first match, with stable action
+IDs breaking ties; hidden actions do not react. On release, matching actions
+appear in the target's options menu and run only when explicitly selected.
+Hover, repeated movement, cancellation and merely opening the menu never execute
+a workflow. The existing confirmation for multiple-step workflows still applies.
+Unmatched accessible controls retain the generic outline and copy options.
+Malformed and out-of-bounds probe results clear the target safely. When a probe
+supplies its request point, a result for a different cursor position is rejected,
+even when its broad bounds include the current pointer. This is a point freshness
+check, not a guarantee of accessibility-tree freshness or ordering for repeated
+requests at the same coordinates. Probes without request-point metadata rely on
+current bounds containment only.
+
+**Identity limit:** the current point probe exposes role, name, description and
+bounds, not a trusted application ID. Only packages with `supported_apps: []`
+can contribute these role-only reactions. App-scoped packages cannot react to a
+foreign target just because Lens is capturing messages from that app. A role
+match is not recognition of Discord or any other application, and is not proof
+of compatibility. Platform declarations still gate availability. These actions
+invoke existing Lens workflows, not clicks or commands in the target app.
+
+The shared treatment uses the existing reduced-motion-aware feedback animation;
+metadata cannot add custom drawing, animation, scripts or executable code.

@@ -677,14 +677,15 @@ def self_test(application):
 
 
 def main():
+    from .bundled_extensions import DEFAULT_ADAPTER
     if '--capture-worker' in sys.argv:
         from .accessibility import capture_worker
         return capture_worker()
     if "--help" in sys.argv or "-h" in sys.argv:
         print("usage: lens [--version | --self-test | --check-capture [--pid PID] | --snapshot]\n\n"
               "  --self-test      test local storage, selection, OCR and clipboard\n"
-              "  --check-capture  report Discord accessibility status without message text\n"
-              "  --pid PID        target one matching Discord process for diagnostics")
+              f"  --check-capture  report {DEFAULT_ADAPTER.display_name} accessibility status without message text\n"
+              f"  --pid PID        target one matching {DEFAULT_ADAPTER.display_name} process for diagnostics")
         return 0
     if "--version" in sys.argv:
         print("Lens 0.1.0")
@@ -732,3 +733,4 @@ def main():
             return 1
     controller.show()
     return application.exec()
+

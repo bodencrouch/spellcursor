@@ -227,5 +227,8 @@ def test_native_helper_response_failures_reap_and_recover(monkeypatch):
         assert children[-1].poll() is not None
     assert module._isolated_snapshot(lambda: False, True, 'up') == snapshot
     assert all(child.poll() is not None for child in children)
-    assert all(command[-3:] == ['--capture-worker', '--allow-inactive', '--scroll-up']
-               for command in commands)
+    for command in commands:
+        assert command[command.index('--capture-worker'):] == [
+            '--capture-worker', '--adapter', 'discord',
+            '--timeout', str(module.DEFAULT_READ_TIMEOUT),
+            '--allow-inactive', '--scroll-up']

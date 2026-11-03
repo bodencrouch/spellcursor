@@ -23,3 +23,7 @@ lens = "lens.app:main"
 
 [tool.setuptools.package-data]
 lens = ["assets/*.json"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["lens", "lens.*", "lens_extensions", "lens_extensions.*"]

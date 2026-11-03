@@ -157,7 +157,8 @@ class PortalBackend:
         if self._state != "active":
             raise PortalUnavailable("Portal session is not active; never retry input automatically")
 
-    def move(self, point: Point):
+    def validate_move(self, point: Point):
+        """Read-only preflight; mapping/state must remain valid until delivery."""
         self._active()
         if self._uncertain:
             raise PortalUnavailable("Recover uncertain releases before moving the pointer")
@@ -166,7 +167,10 @@ class PortalBackend:
         regions = [r for r in self._regions if r.x <= point.x < r.x + r.width and r.y <= point.y < r.y + r.height]
         if len(regions) != 1:
             raise UnsupportedInput("Point is unmapped or ambiguous")
-        r = regions[0]
+        return regions[0]
+
+    def move(self, point: Point):
+        r = self.validate_move(point)
         self._transport.notify("NotifyPointerMotionAbsolute", self._session, {}, r.node_id, point.x-r.x, point.y-r.y)
 
     def _edge(self, kind, value, down):

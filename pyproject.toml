@@ -21,6 +21,7 @@ testpaths = ["tests"]
 [project.scripts]
 spellcursor = "spellcursor.app:main"
 spellcursor-accessibility = "spellcursor.frozen_overlay:main"
+spellcursor-live = "spellcursor.live_overlay:main"
 
 [tool.setuptools.package-data]
 spellcursor = ["assets/*.json"]

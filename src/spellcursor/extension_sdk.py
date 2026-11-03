@@ -45,7 +45,7 @@ class OperationCapability:
 OPERATION_CAPABILITIES = MappingProxyType({
     item.operation: item for item in (
         OperationCapability("spellcursor.accessibility.open", ("accessibility.ui",),
-                            "Open the host-owned accessibility Spellcursor. No capture, pixels or data are granted to the package; capture requires explicit user choice in the host."),
+                            "Open host-owned frozen and opt-in live accessibility tools. No capture, pixels or data are granted to the package; live capture requires separate per-run confirmation in the host."),
         OperationCapability("spellcursor.capture.toggle", ("capture.control",),
                             "Pause or resume Spellcursor observation capture."),
         OperationCapability("spellcursor.selection.mode", ("selection.control",),

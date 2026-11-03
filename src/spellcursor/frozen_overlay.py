@@ -197,7 +197,7 @@ class FloatingPortalSpellcursor(QWidget):
 
     def __init__(self, operation_factory=None, *, backend="portal"):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.setWindowTitle("Spellcursor · frozen screenshot control")
+        self.setWindowTitle("Spellcursor · accessibility tools")
         self.setObjectName("frozenCaptureControl")
         # A custom top-level QWidget must paint its own background. Otherwise
         # light desktop palettes can leave the inherited white text unreadable.
@@ -211,16 +211,18 @@ class FloatingPortalSpellcursor(QWidget):
         self._closed = False
         self._retiring = False
         self.target = self.spellcursor = None
-        if backend not in ('portal', 'x11', 'choose'):
-            raise ValueError('Choose portal, x11 or choose explicitly')
+        self.live_window = None
+        if backend not in ('portal', 'x11', 'choose', 'live-x11'):
+            raise ValueError('Choose portal, x11, live-x11 or choose explicitly')
         self.backend = backend
-        factory = (lambda result: X11ScreenshotOperation(result)) if backend == 'x11' else (lambda result: PortalScreenshotOperation(result, parent=self))
+        factory = self.snapshot_operation
         self.session = CaptureSession(operation_factory or factory, self.capture_changed,
+                                      CaptureCapability('live-x11', x11_capability().implemented, 'screen-region', 'Open a stopped live magnifier. Requires single-screen X11 at 100% scale; Start requires separate confirmation.') if backend == 'live-x11' else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Spellcursor does not capture.') if backend == 'choose' else None)
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
-        handle = DragHandle("⠿ Spellcursor · frozen screenshot")
+        handle = DragHandle("⠿ Spellcursor · accessibility")
         handle.setAccessibleName("Move screenshot control")
         bar.addWidget(handle)
         close = QPushButton("Close")
@@ -235,11 +237,12 @@ class FloatingPortalSpellcursor(QWidget):
         warning.setWordWrap(True)
         layout.addWidget(warning)
         self.backend_choice = QComboBox()
-        self.backend_choice.setAccessibleName("Explicit screenshot capture method")
+        self.backend_choice.setAccessibleName("Accessibility mode and capture method")
         self.backend_choice.addItem("Choose capture method…", "choose")
         self.backend_choice.addItem("Desktop portal (system-managed screenshot)", "portal")
         self.backend_choice.addItem("Full X11 desktop (no system picker)", "x11")
-        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2}[backend])
+        self.backend_choice.addItem("Live X11 region magnifier (confirmation required)", "live-x11")
+        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2, 'live-x11': 3}[backend])
         layout.addWidget(self.backend_choice)
         self.capture_button = QPushButton("Capture full X11 desktop" if backend == 'x11' else "Request screenshot…")
         self.capture_button.clicked.connect(self.request_capture)
@@ -256,29 +259,61 @@ class FloatingPortalSpellcursor(QWidget):
         layout.addWidget(self.status)
         self.resize(410, 210)
         self.backend_choice.currentIndexChanged.connect(self.choose_backend)
+        if backend == 'live-x11':
+            self.capture_button.setText('Open live magnifier…')
+            self.privacy_warning.setText('LIVE mode can repeatedly show private content in a chosen screen region. Opening it captures nothing. Choose an area, then Start and confirm; Stop / clear ends capture.')
+
+    def snapshot_operation(self, result):
+        if self.backend == 'x11':
+            return X11ScreenshotOperation(result)
+        if self.backend == 'portal':
+            return PortalScreenshotOperation(result, parent=self)
+        raise RuntimeError('This mode cannot start a snapshot operation; use its explicit UI controls.')
 
     def choose_backend(self, index):
         backend = self.backend_choice.itemData(index)
         if backend == self.backend:
             return
+        self.retire_live()
         self.retire_review()
         self.session.close()
         self.backend = backend
-        factory = (lambda result: X11ScreenshotOperation(result)) if backend == 'x11' else (lambda result: PortalScreenshotOperation(result, parent=self))
+        factory = self.snapshot_operation
         self.session = CaptureSession(factory, self.capture_changed,
+                                      CaptureCapability('live-x11', x11_capability().implemented, 'screen-region', 'Open a stopped live magnifier. Requires single-screen X11 at 100% scale; Start requires separate confirmation.') if backend == 'live-x11' else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Spellcursor does not capture.') if backend == 'choose' else None)
-        self.capture_button.setText('Capture full X11 desktop' if backend == 'x11' else 'Request screenshot…')
+        self.capture_button.setText('Open live magnifier…' if backend == 'live-x11' else 'Capture full X11 desktop' if backend == 'x11' else 'Request screenshot…')
         self.capture_button.setEnabled(self.session.capability.implemented)
         self.cancel_button.setEnabled(False)
         self.privacy_warning.setText(
+            'LIVE mode can repeatedly show private content in a chosen screen region. Opening it captures nothing. Choose an area, then Start and confirm; Stop / clear ends capture.'
+            if backend == 'live-x11' else
             'X11: captures the FULL desktop, including all visible private content, without a system picker.\nOne frozen image only. Nothing captures until you click Capture full X11 desktop.'
             if backend == 'x11' else
             'Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.')
         self.status.setText(self.session.capability.detail)
 
+    def open_live(self):
+        if self._closed:
+            return
+        if self.live_window is None:
+            from .live_overlay import LiveSpellcursor
+            window = self.live_window = LiveSpellcursor()
+            window.closed.connect(lambda: setattr(self, 'live_window', None))
+            window.closed.connect(window.deleteLater)
+        self.live_window.show()
+        self.live_window.raise_()
+
+    def retire_live(self):
+        if self.live_window is not None:
+            self.live_window.close()
+
     def request_capture(self):
         if self._closed or self.session.state == "pending":
+            return
+        if self.backend == 'live-x11':
+            self.open_live()
             return
         self.retire_review()
         if self.backend == 'x11' and self.session.capability.implemented:
@@ -340,6 +375,7 @@ class FloatingPortalSpellcursor(QWidget):
             event.accept()
             return
         self._closed = True
+        self.retire_live()
         self.session.close()
         self.retire_review()
         super().closeEvent(event)

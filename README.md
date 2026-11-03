@@ -54,6 +54,15 @@ This is a backup of **observations**, not a complete server archive. A Discord o
 
 Focus changes, disabled accessibility, source layout changes, permissions and storage failures can interrupt capture. The Local history window reports the latest capture status, last check, completeness and last time message rows were exposed. Full workspace JSON and SQLite backups retain bounded capture-session records, including pauses, unavailable or partial trees, and sessions interrupted by a crash or forced exit. These records contain status and scope metadata, not message content; the journal keeps at most 500 session records, while observations and annotations have no automatic retention limit. Before writing captured rows to the main journal, Lens commits them to a separate owner-only pending-observation SQLite queue in the same local app-data directory. The queue holds at most 10,000 rows or 64 MiB; if it fills or cannot be written, Lens pauses capture and visibly reports that the latest snapshot was not queued. Pending rows replay at the next launch or when capture resumes, and are removed only after the journal accepts them. If the journal is unavailable, Lens reports the count retained in the queue and lets you close; it retries on the next launch. This queue is still unencrypted local data, and it cannot preserve a snapshot if the queue itself is unavailable or full.
 
+## Bundled selected-text action
+
+In POSIX source/wheel installations, the frozen snapshot review includes a
+default-available selected-text Python action. AppImage/frozen builds visibly
+disable this action pending packaged-worker support. Select reviewed OCR rows and choose **Review selected-text extension…**.
+Every run requires exact-source review and separate one-time code/data consent;
+nothing executes automatically. Work runs in the background and is cancelled
+when its selection changes. See [integration and limits](docs/SELECTED_TEXT_INTEGRATION.md).
+
 ## Verification and roadmap
 
 `./Lens-0.1.0-x86_64.AppImage --self-test` checks bundled AT-SPI imports, the native journal, observed edits, selection retention, clipboard and local OCR using harmless generated content. It does not establish live Discord access. `--check-capture` reports live accessibility status and a row count without printing message content. History loads 1,000 rows at a time; filtering and full archive export still cover all saved observations. Run source checks with `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest`.

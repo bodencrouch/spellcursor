@@ -16,6 +16,7 @@ from .notes import NotesWindow
 from .journal import Journal
 from .theme import apply_theme
 from .widgets import MoveHandle, RowList, SnapshotCanvas
+from .selected_text_action import SelectedTextAction
 
 
 def button(text, action, primary=False):
@@ -133,6 +134,8 @@ class ReviewWindow(QWidget):
         self.notes_library.setEnabled(owner.journal is not None)
         row_actions.addWidget(self.notes_library, 4, 0, 1, 2)
         side.addLayout(row_actions)
+        self.selected_text_action = SelectedTextAction(self)
+        side.addWidget(self.selected_text_action)
         self.splitter.addWidget(self.recognition_panel)
         self.recognition_panel.hide()
         self.splitter.setSizes([520, 320])
@@ -185,6 +188,10 @@ class ReviewWindow(QWidget):
         layout.addWidget(toggle)
         layout.addWidget(panel)
         return toggle, panel
+
+    def closeEvent(self, event):
+        self.selected_text_action.invalidate()
+        super().closeEvent(event)
 
     def update_focus(self, *_):
         self.canvas.focus_height = self.focus_size.value() if self.focus_check.isChecked() else 0
@@ -259,6 +266,7 @@ class SpellcursorController(QWidget):
         self.review.raise_()
 
     def capture_screen(self):
+        self.review.selected_text_action.invalidate()
         if self._capturing:
             return
         self._capturing = True
@@ -306,6 +314,7 @@ class SpellcursorController(QWidget):
         self.status("Frozen snapshot · select a region")
 
     def crop_changed(self, crop):
+        self.review.selected_text_action.invalidate()
         self.model.begin_recognition()
         self.ocr.cancel()
         self.model.set_recognized_rows(())
@@ -329,6 +338,7 @@ class SpellcursorController(QWidget):
         self.review.canvas.set_crop(PixelRect(x, y, max(1, min(width, image.width()-x)), max(1, min(height, image.height()-y))))
 
     def recognize(self):
+        self.review.selected_text_action.invalidate()
         canvas = self.review.canvas
         if canvas.crop is None:
             return
@@ -366,6 +376,8 @@ class SpellcursorController(QWidget):
         self.review.canvas.row_bounds = [self.model.recognized_rows[i].source_bounds for i in indices]
         self.review.save_notes.setEnabled(self.journal is not None and bool(indices))
         self.review.canvas.update()
+        self.review.selected_text_action.set_selection("\n".join(
+            self.model.recognized_rows[i].text for i in indices))
 
     def toggle_row(self):
         item = self.review.rows.currentItem()
@@ -528,6 +540,7 @@ class SpellcursorController(QWidget):
             self.pinned.close()
 
     def clear(self):
+        self.review.selected_text_action.invalidate()
         self.capture_timer.stop()
         self._restore()
         self.capture.cancel()

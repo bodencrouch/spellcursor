@@ -79,7 +79,7 @@ def _kill_group(process: subprocess.Popen) -> None:
         pass
 
 
-def _invoke(payload: bytes, timeout: float) -> tuple[str, bytes]:
+def _invoke(payload: bytes, timeout: float, cancelled=None) -> tuple[str, bytes]:
     """Bound pipe reads and wall time on POSIX, including inherited child pipes.
 
     Group cleanup is best effort: arbitrary code can escape the process group.
@@ -104,12 +104,14 @@ def _invoke(payload: bytes, timeout: float) -> tuple[str, bytes]:
                 selector.register(process.stdout, selectors.EVENT_READ, "stdout")
                 selector.register(process.stderr, selectors.EVENT_READ, "stderr")
                 while selector.get_map():
+                    if cancelled is not None and cancelled():
+                        return "cancelled", b""
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return "timeout", b""
-                    ready = selector.select(remaining)
+                    ready = selector.select(min(remaining, 0.05) if cancelled is not None else remaining)
                     if not ready:
-                        return "timeout", b""
+                        continue
                     for key, _ in ready:
                         chunk = os.read(key.fileobj.fileno(), 4096)
                         if not chunk:
@@ -123,10 +125,16 @@ def _invoke(payload: bytes, timeout: float) -> tuple[str, bytes]:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return "timeout", b""
-                try:
-                    process.wait(timeout=remaining)
-                except subprocess.TimeoutExpired:
-                    return "timeout", b""
+                while process.poll() is None:
+                    if cancelled is not None and cancelled():
+                        return "cancelled", b""
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return "timeout", b""
+                    try:
+                        process.wait(timeout=min(remaining, 0.05))
+                    except subprocess.TimeoutExpired:
+                        pass
                 if process.returncode != 0:
                     return "error", b""
                 return "ok", bytes(output)
@@ -144,6 +152,7 @@ def run_extension(
     requested_capabilities: tuple[str, ...] = (),
     selected_text_provider: Callable[[], str] | None = None,
     timeout: float = 5.0,
+    cancelled: Callable[[], bool] | None = None,
 ) -> RunResult:
     """Run one snapshotted source file only after explicit per-run approval.
 
@@ -153,7 +162,12 @@ def run_extension(
     code execution; reading through context then raises PermissionError.
     Results are plain text and must never be interpreted as host commands/HTML.
     This API has no persistent approval cache, installer or discovery hook.
+    An optional host cancellation predicate stops waiting/worker processing with
+    best-effort process-group cleanup; it cannot roll back code side effects or
+    contain trusted code that escapes its group.
     """
+    if getattr(sys, "frozen", False):
+        raise RuntimeError("Trusted Python runner is unavailable in frozen builds; use a source or wheel installation")
     if os.name != "posix":
         raise RuntimeError("Trusted Python runner currently supports POSIX hosts only")
     if (type(timeout) not in (int, float) or not math.isfinite(timeout)
@@ -164,6 +178,8 @@ def run_extension(
                    for item in requested_capabilities)
             or len(set(requested_capabilities)) != len(requested_capabilities)):
         raise ValueError("Unknown or duplicate requested capability")
+    if cancelled is not None and not callable(cancelled):
+        raise TypeError("Cancellation must be a callable or None")
     if not callable(approve):
         raise TypeError("An explicit approval callback is required")
     # Nonblocking open plus fstat rejects FIFOs/devices without hanging before
@@ -188,6 +204,8 @@ def run_extension(
             or any(not isinstance(item, str) for item in grants)
             or not grants <= set(requested_capabilities)):
         return RunResult("denied", digest, error="invalid_grant")
+    if cancelled is not None and cancelled():
+        return RunResult("cancelled", digest)
     payload = {"source": source, "capabilities": sorted(grants),
                "max_result_bytes": MAX_RESULT_BYTES}
     if SELECTION_READ_TEXT in grants:
@@ -201,7 +219,11 @@ def run_extension(
         if len(selected_text.encode("utf-8")) > MAX_SELECTION_BYTES:
             return RunResult("error", digest, error="selection_too_large")
         payload["selected_text"] = selected_text
-    status, raw_result = _invoke(json.dumps(payload).encode("utf-8"), float(timeout))
+    if cancelled is not None and cancelled():
+        return RunResult("cancelled", digest)
+    encoded = json.dumps(payload).encode("utf-8")
+    status, raw_result = (_invoke(encoded, float(timeout)) if cancelled is None
+                          else _invoke(encoded, float(timeout), cancelled))
     if status != "ok":
         return RunResult(status, digest)
     try:

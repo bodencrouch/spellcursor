@@ -1,5 +1,10 @@
 # Floating Lens on frozen screenshots
 
+The full-screen review addition received source review and quick inline syntax
+and image-fit checks only. Its native fullscreen stacking, input and screen
+transitions have not yet been exercised with Qt on a desktop. No additional
+screen capture, new test file or routine test suite was used for this addition.
+
 This bundled accessibility tool connects the reviewed floating Lens UI and
 its drag/corner-resize gestures to the explicit Screenshot portal seam. It is
 one integrated user-facing flow, not continuous desktop magnification:
@@ -13,6 +18,12 @@ one integrated user-facing flow, not continuous desktop magnification:
    content. Permission/customization is controlled by the desktop portal.
 3. Lens opens the returned **FROZEN screenshot** in its own review window, with
    the floating selection on top. The original apps are not being monitored.
+   Click **Full-screen overlay** to cover the current screen with that same
+   frozen image and select/read on top of it. The image fits without cropping;
+   differing image/screen aspect ratios leave margins. **Exit full screen**
+   returns to the review window; Escape does the same from the review or Lens
+   outline after any active drag or text popup is dismissed. Changing the view
+   clears prior OCR and action results.
 4. Drag inside the selection, drag its corners, or use the reviewed keyboard
    movement/resize controls. Extremely tall or wide images are enlarged enough
    for selection; visible scrollbars pan to other source pixels. Panning or
@@ -30,7 +41,9 @@ one integrated user-facing flow, not continuous desktop magnification:
    returns to the control. Closing the control cancels everything and exits.
 
 The Screenshot portal supplies no reliable global image geometry. This flow
-therefore **does not position the returned image over the original desktop**.
+therefore **does not claim pixel alignment with the original desktop**,
+including in full-screen mode. Full screen is an owned frozen-image surface,
+not live passthrough or compositor capture exclusion.
 It maps the overlay's rectangle into the owned review window, then into the
 original image, including scrollbar offsets. Selection must fit entirely
 within the displayed image/viewport; no desktop origin, window identity,
@@ -107,3 +120,4 @@ compositor pointer-grab acceptance, or mixed-monitor DPI transition was tested.
 Offscreen gesture and scaling tests cannot establish those behaviors. Neither
 user-computer access, installations, external publication nor account access
 was used.
+

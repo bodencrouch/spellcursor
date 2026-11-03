@@ -5,7 +5,7 @@ The review window owns the frozen pixels; overlay gestures select those pixels.
 """
 import math
 import sys
-from qtpy.QtCore import Qt, QPoint, QRect, QRectF, Signal
+from qtpy.QtCore import Qt, QPoint, QRect, QRectF, QTimer, Signal
 from qtpy.QtGui import QImage, QPainter, QColor
 from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox
 from lens.model import PixelRect
@@ -17,6 +17,7 @@ from .floating_overlay import FloatingLens, DragHandle, STYLE
 class FrozenImageTarget(QWidget):
     closing = Signal()
     mapping_changed = Signal()
+    view_mode_changed = Signal()
 
     def __init__(self, image):
         super().__init__()
@@ -34,15 +35,23 @@ class FrozenImageTarget(QWidget):
         self.vertical.setAccessibleName("Pan frozen image vertically")
         self.horizontal.valueChanged.connect(self.mapping_updated)
         self.vertical.valueChanged.connect(self.mapping_updated)
+        self.fullscreen_button = QPushButton('Full-screen overlay', self)
+        self.fullscreen_button.setAccessibleName('Show frozen screenshot as a full-screen overlay')
+        self.fullscreen_button.setStyleSheet('background:#17222f;color:white;padding:5px;border:1px solid #91e9ff;')
+        self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
         self.update_scrollbars()
 
     def viewport_rect(self):
+        if self.isFullScreen():
+            return QRectF(self.rect())
         return QRectF(self.rect()).adjusted(12, 42, -28, -28)
 
     def image_scale(self):
         available = self.viewport_rect()
         if self.image.isNull() or available.isEmpty():
             return 0
+        if self.isFullScreen():
+            return min(available.width() / self.image.width(), available.height() / self.image.height())
         # Extremely tall/wide images must still admit a usable Lens region.
         # Excess content is explicitly pannable, not distorted or discarded.
         return max(min(available.width() / self.image.width(), available.height() / self.image.height()),
@@ -60,6 +69,7 @@ class FrozenImageTarget(QWidget):
     def update_scrollbars(self):
         if not hasattr(self, "horizontal"):
             return
+        self.fullscreen_button.setGeometry(max(0, self.width() - 190), 6, 180, 30)
         rect = self.viewport_rect()
         self.horizontal.setGeometry(12, self.height() - 23, max(1, self.width() - 40), 16)
         self.vertical.setGeometry(self.width() - 23, 42, 16, max(1, self.height() - 70))
@@ -70,6 +80,24 @@ class FrozenImageTarget(QWidget):
             bar.setRange(0, max(0, math.ceil(excess)))
             bar.setVisible(excess > 0)
         self.mapping_updated()
+
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+            self.fullscreen_button.setText('Full-screen overlay')
+        else:
+            self.showFullScreen()
+            self.fullscreen_button.setText('Exit full screen (Esc)')
+        self.update_scrollbars()
+        # Native fullscreen geometry can settle after the state transition.
+        QTimer.singleShot(0, self.view_mode_changed.emit)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.isFullScreen():
+            self.toggle_fullscreen()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def mapping_updated(self, *_):
         self.mapping_changed.emit()
@@ -96,12 +124,17 @@ class FrozenImageTarget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor("#10151c"))
-        painter.setPen(QColor("#ffffff"))
-        painter.drawText(QRect(12, 7, self.width() - 24, 28), Qt.AlignLeft | Qt.AlignVCenter,
-                         "FROZEN screenshot · scrollbars pan enlarged images · source pixels stay unchanged")
+        painter.save()
         painter.setClipRect(self.viewport_rect())
         if not self.image.isNull():
             painter.drawImage(self.image_rect(), self.image)
+        painter.restore()
+        if self.isFullScreen():
+            painter.fillRect(QRect(8, 6, min(490, max(0, self.width() - 210)), 30), QColor('#17222f'))
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(QRect(12, 7, max(0, self.width() - 210), 28), Qt.AlignLeft | Qt.AlignVCenter,
+                         "FROZEN screenshot · move the Lens outline, then Read" if self.isFullScreen()
+                         else "FROZEN screenshot · scrollbars pan · source pixels unchanged")
 
     def closeEvent(self, event):
         self.image = QImage()
@@ -131,6 +164,31 @@ class FrozenLens(FloatingLens):
         self.popup.resize(430, 520)
         target.closing.connect(self.close)
         target.mapping_changed.connect(lambda: self.invalidate_capture("Image view changed · Read again"))
+        target.view_mode_changed.connect(self.place_in_view)
+
+    def place_in_view(self):
+        if self._closed or self.target.image.isNull():
+            return
+        self.invalidate_capture('Frozen view changed · move the outline, then Read')
+        rect = self.target.image_rect().intersected(self.target.viewport_rect())
+        width = min(650, max(150, int(rect.width())))
+        height = min(235, max(125, int(rect.height()) + 83))
+        self.resize(width, height)
+        # Keep the toolbar visible when the frozen image reaches the screen edge.
+        x = max(0, math.ceil(rect.x()) - 7)
+        y = max(0, math.ceil(rect.y()) - 48)
+        self.move(self.target.mapToGlobal(QPoint(x, y)))
+        self.show()
+        self.sync_scrim()
+        self.raise_()
+
+    def keyPressEvent(self, event):
+        if (event.key() == Qt.Key_Escape and self.target.isFullScreen()
+                and self._region_drag is None and not self.popup.isVisible()):
+            self.target.toggle_fullscreen()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def selection_changed(self):
         if not hasattr(self, "action"):
@@ -396,3 +454,4 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

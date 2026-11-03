@@ -4,8 +4,6 @@ No startup execution, discovery, capture grant, or saved Python approval. The
 bundled source runs through the public runtime with the same consent as any
 trusted source. Cancellation is best-effort process-group cleanup, not a sandbox.
 """
-import os
-import sys
 from pathlib import Path
 from threading import Event
 
@@ -13,7 +11,7 @@ from qtpy.QtCore import QThread, Signal
 from qtpy.QtWidgets import QWidget, QVBoxLayout, QPushButton, QPlainTextEdit, QLabel, QApplication
 
 from .extension_consent import approve_extension
-from .extension_runtime import SELECTION_READ_TEXT, RunResult, run_extension
+from .extension_runtime import SELECTION_READ_TEXT, RunResult, run_extension, runtime_available
 import spellcursor_extensions
 
 BUNDLED_SOURCE = Path(spellcursor_extensions.__file__).with_name('selected_text.py')
@@ -67,7 +65,7 @@ class SelectedTextAction(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = ''
-        self._available = os.name == 'posix' and not getattr(sys, 'frozen', False)
+        self._available = runtime_available() and BUNDLED_SOURCE.is_file()
         self._job = None
         self._dialog = None
         layout = QVBoxLayout(self)
@@ -83,7 +81,8 @@ class SelectedTextAction(QWidget):
         self.status = QLabel(
             'Bundled extension · runs only with one-time approval' if self._available else
             'Python extension unavailable in this packaged build or platform. '
-            'Use a POSIX source or wheel installation; snapshot OCR and magnification still work.')
+            'Use a complete Linux AppImage or POSIX source/wheel installation; '
+            'snapshot OCR and magnification still work.')
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.result = QPlainTextEdit()

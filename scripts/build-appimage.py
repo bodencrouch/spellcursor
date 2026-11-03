@@ -17,6 +17,11 @@ APPIMAGETOOL = Path(os.environ.get(
     "SPELLCURSOR_APPIMAGETOOL", ROOT / "build/tools/appimagetool.AppImage"
 )).expanduser().resolve()
 
+TESSDATA = Path(os.environ.get(
+    "SPELLCURSOR_TESSDATA_DIR", "/usr/share/tesseract/tessdata"
+)).expanduser().resolve()
+RUNTIME = os.environ.get("SPELLCURSOR_APPIMAGE_RUNTIME")
+
 
 def run(*args, env=None):
     subprocess.run(args, cwd=ROOT, env=env, check=True)
@@ -35,15 +40,30 @@ def main():
         env=env)
     if not APPIMAGETOOL.is_file() or not os.access(APPIMAGETOOL, os.X_OK):
         raise RuntimeError(f"SPELLCURSOR_APPIMAGETOOL is not an executable file: {APPIMAGETOOL}")
+    if not TESSDATA.is_dir():
+        raise RuntimeError(f"Tesseract language data missing; set SPELLCURSOR_TESSDATA_DIR: {TESSDATA}")
+    if RUNTIME and not Path(RUNTIME).expanduser().is_file():
+        raise RuntimeError("SPELLCURSOR_APPIMAGE_RUNTIME does not name a runtime file")
     shutil.rmtree(BUILD, ignore_errors=True)
     BUILD.mkdir(parents=True)
     run(str(PYTHON), "-m", "PyInstaller", "--noconfirm", "--clean",
         "--onedir", "--name", "spellcursor", "--paths", "src",
         "--add-binary", "/usr/bin/tesseract:.",
-        "--add-data", "/usr/share/tesseract/tessdata:tessdata",
+        "--add-data", f"{TESSDATA}:tessdata",
         "--add-data", f"{ROOT / 'src/spellcursor/assets'}:spellcursor/assets",
+        "--add-data", f"{ROOT / 'src/spellcursor_extensions/selected_text.py'}:spellcursor_extensions",
         "--distpath", str(DIST), "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD), "packaging/spellcursor-entry.py", env=env)
+    # Independent onedir worker: the GUI bootloader is not a Python CLI.
+    # Keep this bundle self-contained; do not merge its libraries into Spellcursor's.
+    run(str(PYTHON), "-m", "PyInstaller", "--noconfirm", "--clean",
+        "--onedir", "--console", "--name", "spellcursor-extension-worker",
+        "--distpath", str(DIST), "--workpath", str(BUILD / "worker-work"),
+        "--specpath", str(BUILD), "src/spellcursor/_extension_worker.py", env=env)
+    run(str(PYTHON), "scripts/verify-frozen-worker.py",
+        str(DIST / "spellcursor-extension-worker" / "spellcursor-extension-worker"),
+        str(DIST / "spellcursor" / "_internal/spellcursor_extensions/selected_text.py"),
+        str(ROOT / "src/spellcursor_extensions/selected_text.py"), env=env)
     plugin_source = Path(os.environ.get("SPELLCURSOR_QT_PLUGIN_DIR", "")).expanduser()
     plugin_destination = APPDIR / "usr/lib/spellcursor/_internal/PySide6/Qt/plugins"
     if plugin_source.is_dir():
@@ -82,8 +102,9 @@ def main():
     output.parent.mkdir(exist_ok=True)
     output.unlink(missing_ok=True)
     env["ARCH"] = "x86_64"
+    runtime_args = ["--runtime-file", str(Path(RUNTIME).expanduser().resolve())] if RUNTIME else []
     run(str(APPIMAGETOOL), "--appimage-extract-and-run",
-        str(APPDIR), str(output), env=env)
+        *runtime_args, str(APPDIR), str(output), env=env)
     print(output)
 
 

@@ -101,3 +101,14 @@ For this pre-provisioned test environment, prefix the test command with
 Reference: [XDG Screenshot portal specification](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html).
 The existing adapter uses the version-2 interactive option rather than assuming
 version-3 target-selection capabilities are present.
+
+## Explicit X11 addition
+
+`X11ScreenshotOperation` is an opt-in one-shot full-screen backend for native
+single-screen Linux xcb/X11 sessions. `scripts/run-frozen-lens --x11` selects it
+explicitly; it is never a portal fallback. There is no system permission picker.
+The UI warns before the capture button is used that all visible desktop content
+is included. Wayland/offscreen/multiple-screen sessions are refused. Capture
+remains frozen and image-local, and nothing captures on launch. This later
+addition received quick inline checks, compilation and a native cloud Xfce
+capture, not a fresh full-suite run.

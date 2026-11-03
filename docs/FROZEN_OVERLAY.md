@@ -62,6 +62,26 @@ macOS capture remain unavailable. This patch does not integrate the separate
 frozen-worker packaging change. Source/wheel POSIX selected-text execution
 retains its existing availability gates.
 
+## Explicit X11 mode when a portal is unavailable
+
+On a native, single-screen Linux X11 desktop, run `scripts/run-frozen-lens --x11`
+to explicitly choose **Capture full X11 desktop**. This mode uses existing Qt
+libraries and needs no portal service. The permanent warning states that all
+visible desktop content is captured without a system picker. It never starts
+on launch and is never chosen automatically after a portal denial or failure.
+Wayland, offscreen and multiple-screen sessions fail closed in this backend.
+
+The control hides briefly only after the explicit capture button is pressed,
+then opens the same frozen-image review. Source provenance identifies X11.
+The 2× magnifier keeps original magnified pixels in a scroll area; its window
+fits the current available screen instead of expanding beyond it.
+
+A native cloud Xfce run confirmed one-shot X11 capture, dragging, OCR and
+magnification. The subsequent magnifier-width fix was checked with inline
+geometry checks, not another native run. The X11/magnifier follow-on used quick
+inline checks and compilation only, not a new suite run.
+Earlier full-suite counts describe the preceding portal-only candidate.
+
 ## Lifecycle and verification
 
 Closing/replacing the overlay while Tesseract is starting can otherwise delete

@@ -2,12 +2,13 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 if [ "${1:-}" = "--help" ]; then
-    echo 'Usage: run-frozen-lens'
-    echo 'Launch the floating Lens control. No screenshot is requested until you click Request screenshot.'
+    echo 'Usage: run-frozen-lens [--x11]'
+    echo '--x11 explicitly selects full-desktop X11 capture without a system picker; never an automatic fallback.'
+    echo 'Launch the floating Lens control. No screenshot is requested until you click the explicit capture button.'
     echo 'Review uses frozen pixels, local OCR and separately approved selected-text extensions.'
     exit 0
 fi
-if [ "$#" -ne 0 ]; then
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--x11" ]; }; then
     echo 'Unexpected arguments. Use --help.' >&2
     exit 2
 fi
@@ -22,4 +23,4 @@ if ! "$PYTHON" -c 'import qtpy; from qtpy.QtWidgets import QApplication' >/dev/n
     echo 'Lens requires Python 3.11+, QtPy and a supported Qt binding.' >&2
     exit 1
 fi
-PYTHONPATH="$ROOT/src:$ROOT/examples${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" "$ROOT/examples/floating_portal_lens.py"
+PYTHONPATH="$ROOT/src:$ROOT/examples${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" "$ROOT/examples/floating_portal_lens.py" "$@"

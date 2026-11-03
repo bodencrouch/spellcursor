@@ -9,7 +9,7 @@ import sys
 from qtpy.QtCore import Qt, QPoint, QRect, QTimer, QEvent
 from qtpy.QtGui import QPainter, QPainterPath, QColor, QPen, QPixmap
 from qtpy.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLayout,
-    QHBoxLayout, QFrame, QListWidget, QPlainTextEdit, QSizeGrip)
+    QHBoxLayout, QFrame, QListWidget, QPlainTextEdit, QSizeGrip, QScrollArea)
 from lens.model import LensModel, PixelRect
 from lens.ocr import TesseractOcr
 from overlay_extension_host import OverlayExtensionHost
@@ -99,7 +99,11 @@ class FloatingLens(OverlayExtensionHost):
         self.result=QPlainTextEdit();self.result.setReadOnly(True);self.result.setMaximumHeight(85);self.result.setPlaceholderText('Selected-text result');self.result.setAccessibleName('Extension result, plain text');self.result.hide();self.result.textChanged.connect(lambda:self.result.setVisible(bool(self.result.toPlainText())));out.addWidget(self.result)
         copy=QPushButton('Copy selected text');copy.clicked.connect(self.copy_selected);out.addWidget(copy)
         self.zoom_popup=QWidget(self,Qt.Tool);self.zoom_popup.setWindowTitle('Lens · magnified target');self.zoom_popup.setStyleSheet(STYLE)
-        zoom_layout=QVBoxLayout(self.zoom_popup);self.zoom_pixels=QLabel();zoom_layout.addWidget(self.zoom_pixels)
+        zoom_layout=QVBoxLayout(self.zoom_popup)
+        self.zoom_scroll=QScrollArea();self.zoom_scroll.setWidgetResizable(False)
+        self.zoom_scroll.setAccessibleName('Scroll magnified frozen pixels')
+        self.zoom_pixels=QLabel();self.zoom_scroll.setWidget(self.zoom_pixels)
+        zoom_layout.addWidget(self.zoom_scroll)
         self.rows.itemSelectionChanged.connect(self.selection_changed)
         self.ocr=TesseractOcr(parent=self);self.ocr.recognized.connect(self.recognized);self.ocr.failed.connect(self.failed)
         self.target.installEventFilter(self)
@@ -121,8 +125,21 @@ class FloatingLens(OverlayExtensionHost):
     def show_zoom(self):
         if self.last_capture is None or self.last_capture.isNull():return
         pixels=QPixmap.fromImage(self.last_capture)
-        self.zoom_pixels.setPixmap(pixels.scaled(pixels.width()*2,pixels.height()*2,Qt.KeepAspectRatio,Qt.FastTransformation))
-        self.zoom_popup.move(self.x(),self.y()+self.height()+10);self.zoom_popup.show();self.zoom_popup.raise_()
+        magnified=pixels.scaled(pixels.width()*2,pixels.height()*2,Qt.KeepAspectRatio,Qt.FastTransformation)
+        self.zoom_pixels.setPixmap(magnified);self.zoom_pixels.resize(magnified.size())
+        available=self.screen().availableGeometry()
+        # Keep actual 2x source pixels; scroll instead of shrinking or allowing
+        # their sizeHint to force the window beyond the current screen.
+        width=max(1,available.width()-32);height=max(1,available.height()-64)
+        self.zoom_popup.setMaximumSize(width,height)
+        self.zoom_popup.resize(min(width,magnified.width()+48),min(height,magnified.height()+48))
+        self.zoom_scroll.horizontalScrollBar().setValue(0)
+        self.zoom_scroll.verticalScrollBar().setValue(0)
+        self.zoom_popup.show()
+        frame=self.zoom_popup.frameGeometry()
+        x=max(available.left(),min(self.x(),available.right()-frame.width()+1))
+        y=max(available.top(),min(self.y()+self.height()+10,available.bottom()-frame.height()+1))
+        self.zoom_popup.move(x,y);self.zoom_popup.raise_()
 
     def copy_selected(self):
         indices=sorted(self.rows.selectedIndexes(),key=lambda i:i.row())

@@ -144,7 +144,7 @@ class CaptureSession:
         self._operation = None
         if outcome == "image" and value is not None:
             self.frame = CaptureFrame(value, serial, self.capability.backend, self.capability.scope)
-            self.message = "Frozen portal image ready; select pixels before OCR"
+            self.message = "Frozen screenshot ready; select pixels before OCR"
             self._notify("ready")
         else:
             self.frame = None
@@ -197,4 +197,77 @@ class PortalScreenshotOperation:
         capture, self._capture = self._capture, None
         if capture is not None:
             capture.deleteLater()
+        self._result(outcome, value)
+
+
+def x11_capability() -> CaptureCapability:
+    """Read-only eligibility check. Never capture or replace a denied portal."""
+    import os
+    try:
+        from qtpy.QtGui import QGuiApplication
+        app = QGuiApplication.instance()
+        eligible = (sys.platform.startswith('linux') and app is not None
+                    and app.platformName() == 'xcb'
+                    and os.environ.get('XDG_SESSION_TYPE', '').lower() != 'wayland'
+                    and not os.environ.get('WAYLAND_DISPLAY')
+                    and len(app.screens()) == 1)
+    except (ImportError, RuntimeError):
+        eligible = False
+    return CaptureCapability(
+        'x11-full-desktop', eligible, 'full-x11-screen',
+        'Explicit full-desktop screenshot through X11, without a system picker. '
+        'Captures all visible content on the one connected screen. No continuous capture.'
+        if eligible else 'X11 capture requires a native xcb/X11 session with exactly one screen. '
+        'Wayland, offscreen and multiple-screen sessions are not supported by this backend.',
+    )
+
+
+class X11ScreenshotOperation:
+    """Explicit single-screen X11 root capture. Never selected as a fallback."""
+    def __init__(self, result: Result, *, delay_ms: int = 200):
+        self._result = result
+        self._delay_ms = delay_ms
+        self._started = False
+        self._finished = False
+
+    def start(self) -> None:
+        if self._started or self._finished:
+            raise RuntimeError('Screenshot operations are single-use')
+        self._started = True
+        from qtpy.QtCore import QTimer
+        capability = x11_capability()
+        if not capability.implemented:
+            self._finish('failed', capability.detail)
+            return
+        # Lets the explicitly initiated host hide its own control first.
+        QTimer.singleShot(self._delay_ms, self._capture)
+
+    def _capture(self) -> None:
+        if self._finished:
+            return
+        capability = x11_capability()
+        if not capability.implemented:
+            self._finish('failed', capability.detail)
+            return
+        from qtpy.QtGui import QGuiApplication
+        try:
+            screen = QGuiApplication.screens()[0]
+            size = screen.size()
+            if size.width() * size.height() * screen.devicePixelRatio() ** 2 > 100_000_000:
+                raise ValueError('Desktop exceeds the screenshot pixel limit')
+            # Window zero means the full X11 screen, not a confidential window.
+            image = screen.grabWindow(0).toImage()
+            if image.isNull():
+                raise ValueError('X11 returned an empty desktop screenshot')
+            self._finish('image', image)
+        except (RuntimeError, ValueError) as error:
+            self._finish('failed', str(error))
+
+    def cancel(self) -> None:
+        self._finish('cancelled', None)
+
+    def _finish(self, outcome: str, value: Any) -> None:
+        if self._finished:
+            return
+        self._finished = True
         self._result(outcome, value)

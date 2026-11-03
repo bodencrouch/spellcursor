@@ -9,7 +9,7 @@ from qtpy.QtCore import Qt, QPoint, QRect, QRectF, Signal
 from qtpy.QtGui import QImage, QPainter, QColor
 from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar
 from spellcursor.model import PixelRect
-from spellcursor.screen_capture import CaptureSession, PortalScreenshotOperation
+from spellcursor.screen_capture import CaptureSession, PortalScreenshotOperation, X11ScreenshotOperation, x11_capability
 from spellcursor.selected_text_action import SelectedTextAction
 from floating_extension_spellcursor import FloatingSpellcursor, DragHandle, STYLE
 
@@ -113,9 +113,9 @@ class FrozenSpellcursor(FloatingSpellcursor):
     """Reviewed gestures over a frozen image, with native extension consent."""
     closing = Signal()
 
-    def __init__(self, target, request_id):
+    def __init__(self, target, request_id, *, backend="portal"):
         super().__init__(target)
-        self.capture_id = f"portal-frozen-{request_id}"
+        self.capture_id = f"{backend}-frozen-{request_id}"
         self.setWindowTitle("Spellcursor · frozen screenshot selection")
         self.recognize_button.setText("Read frozen pixels")
         self.zoom_button.setAccessibleName("Magnify selected frozen source pixels")
@@ -195,7 +195,7 @@ class FloatingPortalSpellcursor(QWidget):
     """Compact control that owns both the portal request and frozen review."""
     closed = Signal()
 
-    def __init__(self, operation_factory=None):
+    def __init__(self, operation_factory=None, *, backend="portal"):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setWindowTitle("Spellcursor · frozen screenshot control")
         self.setObjectName("frozenCaptureControl")
@@ -211,10 +211,12 @@ class FloatingPortalSpellcursor(QWidget):
         self._closed = False
         self._retiring = False
         self.target = self.spellcursor = None
-        self.session = CaptureSession(
-            operation_factory or (lambda result: PortalScreenshotOperation(result, parent=self)),
-            self.capture_changed,
-        )
+        if backend not in ('portal', 'x11'):
+            raise ValueError('Choose portal or x11 explicitly')
+        self.backend = backend
+        factory = (lambda result: X11ScreenshotOperation(result)) if backend == 'x11' else (lambda result: PortalScreenshotOperation(result, parent=self))
+        self.session = CaptureSession(operation_factory or factory, self.capture_changed,
+                                      x11_capability() if backend == 'x11' else None)
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         handle = DragHandle("⠿ Spellcursor · frozen screenshot")
@@ -225,11 +227,13 @@ class FloatingPortalSpellcursor(QWidget):
         bar.addWidget(close)
         layout.addLayout(bar)
         warning = self.privacy_warning = QLabel("Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.")
+        if backend == 'x11':
+            warning.setText("X11: captures the FULL desktop, including all visible private content, without a system picker.\nOne frozen image only. Nothing captures until you click Capture full X11 desktop.")
         warning.setObjectName("capturePrivacyWarning")
         warning.setAccessibleName("Screenshot privacy warning")
         warning.setWordWrap(True)
         layout.addWidget(warning)
-        self.capture_button = QPushButton("Request screenshot…")
+        self.capture_button = QPushButton("Capture full X11 desktop" if backend == 'x11' else "Request screenshot…")
         self.capture_button.clicked.connect(self.request_capture)
         self.capture_button.setEnabled(self.session.capability.implemented)
         layout.addWidget(self.capture_button)
@@ -248,6 +252,8 @@ class FloatingPortalSpellcursor(QWidget):
         if self._closed or self.session.state == "pending":
             return
         self.retire_review()
+        if self.backend == 'x11' and self.session.capability.implemented:
+            self.hide()
         self.session.request(user_initiated=True)
 
     def retire_review(self):
@@ -272,6 +278,8 @@ class FloatingPortalSpellcursor(QWidget):
         if self._closed:
             return
         self.retire_review()
+        if self.backend == 'x11' and state != 'pending':
+            self.show()
         pending = state == "pending"
         self.capture_button.setEnabled(not pending and self.session.capability.implemented)
         self.cancel_button.setEnabled(pending)
@@ -283,7 +291,7 @@ class FloatingPortalSpellcursor(QWidget):
             target = self.target = FrozenImageTarget(frame.image)
             target.closing.connect(self.review_closed)
             target.show()
-            spellcursor = self.spellcursor = FrozenSpellcursor(target, frame.request_id)
+            spellcursor = self.spellcursor = FrozenSpellcursor(target, frame.request_id, backend=self.backend)
             spellcursor.closing.connect(self.review_closed)
             rect = target.image_rect().intersected(target.viewport_rect())
             width = min(650, max(150, int(rect.width())))
@@ -309,9 +317,12 @@ class FloatingPortalSpellcursor(QWidget):
 
 
 def main():
-    app = QApplication(sys.argv)
+    args = sys.argv[1:]
+    if args not in ([], ['--x11']):
+        raise SystemExit('Usage: floating_portal_spellcursor.py [--x11]')
+    app = QApplication([sys.argv[0]])
     app.setQuitOnLastWindowClosed(False)
-    control = FloatingPortalSpellcursor()
+    control = FloatingPortalSpellcursor(backend='x11' if args else 'portal')
     control.closed.connect(app.quit)
     control.show()
     return app.exec()

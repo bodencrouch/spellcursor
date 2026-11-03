@@ -55,6 +55,7 @@ def main():
         "--add-binary", "/usr/bin/tesseract:.",
         "--add-data", f"{TESSDATA}:tessdata",
         "--add-data", f"{ROOT / 'src/spellcursor/assets'}:spellcursor/assets",
+        "--add-data", f"{ROOT / 'src/spellcursor_extensions/bundled'}:spellcursor_extensions/bundled",
         "--add-data", f"{ROOT / 'src/spellcursor_extensions/selected_text.py'}:spellcursor_extensions",
         "--distpath", str(DIST), "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD), "packaging/spellcursor-entry.py", env=env)

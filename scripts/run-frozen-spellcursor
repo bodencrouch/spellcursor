@@ -23,4 +23,4 @@ if ! "$PYTHON" -c 'import qtpy; from qtpy.QtWidgets import QApplication' >/dev/n
     echo 'Spellcursor requires Python 3.11+, QtPy and a supported Qt binding.' >&2
     exit 1
 fi
-PYTHONPATH="$ROOT/src:$ROOT/examples${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" "$ROOT/examples/floating_portal_spellcursor.py" "$@"
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m spellcursor.frozen_overlay "$@"

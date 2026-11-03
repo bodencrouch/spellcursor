@@ -20,9 +20,11 @@ testpaths = ["tests"]
 
 [project.scripts]
 spellcursor = "spellcursor.app:main"
+spellcursor-accessibility = "spellcursor.frozen_overlay:main"
 
 [tool.setuptools.package-data]
 spellcursor = ["assets/*.json"]
+spellcursor_extensions = ["bundled/extensions/*/manifest.json"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

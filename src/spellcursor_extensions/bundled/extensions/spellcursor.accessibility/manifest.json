@@ -1,0 +1,23 @@
+{
+  "actions": [
+    {
+      "description": "Bundled frozen-screen reading, magnification and selected-text tools. Choose capture method and approve capture in Spellcursor; no pixels are exposed to the extension.",
+      "id": "spellcursor.accessibility.open-tools",
+      "title": "Open accessibility Spellcursor",
+      "workflow": [
+        "spellcursor.accessibility.open"
+      ]
+    }
+  ],
+  "api_version": "1.0",
+  "id": "spellcursor.accessibility",
+  "manifest_version": 1,
+  "name": "Spellcursor Accessibility",
+  "platforms": {
+    "linux": "compatible",
+    "macos": "unknown",
+    "windows": "unknown"
+  },
+  "supported_apps": [],
+  "version": "0.1.0"
+}

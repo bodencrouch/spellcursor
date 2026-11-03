@@ -16,6 +16,28 @@ class Source(QObject):
     def stop(self): pass
     def request_scroll(self, direction): pass
 
+def test_deleting_animating_surface_disconnects_mask_callback(tmp_path, monkeypatch):
+    import sys
+    import traceback
+    from qtpy.QtCore import QCoreApplication, QEvent
+    failures = []
+    monkeypatch.setattr(sys, 'excepthook', lambda *error: failures.append(''.join(traceback.format_exception(*error))))
+    journal = Journal(tmp_path / 'deleted.sqlite3')
+    surface = DesktopSpellcursor(journal=journal, source=Source())
+    surface.animation.setDuration(10000)
+    surface.animation.setStartValue(QRectF(10, 10, 46, 46))
+    surface.animation.setEndValue(QRectF(20, 20, 46, 46))
+    surface.animation.start()
+    # Stop/release ordinary resources, then exercise destruction with an active
+    # child animation. Its stateChanged signal must not call a deleted widget.
+    surface.close()
+    surface.animation.start()
+    surface.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    APP.processEvents()
+    assert failures == []
+    journal.close()
+
 def test_live_backup_selection_and_unload(tmp_path):
     journal = Journal(tmp_path / 'live.sqlite3')
     surface = DesktopSpellcursor(journal=journal, source=Source())
@@ -44,6 +66,7 @@ def test_live_backup_selection_and_unload(tmp_path):
 def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
     journal = Journal(tmp_path / 'geometry.sqlite3')
     surface = DesktopSpellcursor(journal=journal, source=Source())
+    surface.start_capture()
     surface.resize(700, 400)  # A compositor can reserve taskbar space.
     surface.accept_snapshot(dict(scope='sample',complete=True,messages=[
         dict(id='1',text='First',bounds=[50,50,300,60]),
@@ -93,11 +116,35 @@ def test_failed_observation_stays_pending_until_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: None)
     event = QCloseEvent()
     surface.closeEvent(event)
-    assert not event.isAccepted() and len(surface._pending_observations) == 1
+    assert event.isAccepted()
+    # Closing is safe because the failed write remains in the durable queue.
+    # A closed host's SQLite spool must never be reused for retry.
+    from spellcursor.spool import ObservationSpool
+    queued = ObservationSpool(surface._spool_path)
+    assert len(queued) == 1
+    queued.close()
     monkeypatch.setattr(journal, 'observe', observe)
+    surface = DesktopSpellcursor(journal=journal, source=Source())
     surface.start_capture()
     assert surface.running and not surface._pending_observations
     assert journal.latest('sample',['1'])[0]['text'] == 'Keep this'
+    surface.close()
+    journal.close()
+
+def test_explicit_pause_discards_late_snapshot_until_restart(tmp_path):
+    journal = Journal(tmp_path / 'paused.sqlite3')
+    surface = DesktopSpellcursor(journal=journal, source=Source())
+    snapshot = dict(scope='sample', complete=True, messages=[
+        dict(id='1', text='Late snapshot', bounds=[50,50,300,60])])
+    surface.pause_capture()
+    surface.accept_snapshot(snapshot)
+    assert not surface.targets
+    assert journal.latest('sample', ['1']) == []
+    surface.pause_capture()  # Repeated pause remains inert.
+    surface.start_capture()
+    surface.accept_snapshot(snapshot)
+    assert surface.targets
+    assert journal.latest('sample', ['1'])[0]['text'] == 'Late snapshot'
     surface.close()
     journal.close()
 
@@ -154,6 +201,7 @@ def test_selection_write_failure_restores_visible_selection_and_scope_loading(tm
     surface.accept_snapshot(snapshot('other'))
     assert not surface._loading and not surface.running
     monkeypatch.setattr(journal, 'set_selected', original)
+    surface.start_capture()
     surface.accept_snapshot(snapshot('other'))
     surface.set_selected(['2'])
     assert journal.selected('other') == ['2']

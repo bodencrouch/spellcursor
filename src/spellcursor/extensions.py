@@ -56,6 +56,8 @@ class ExtensionAction:
     declared_platform_status: str = "unknown"
     context_app_id: str | None = None
     context_platform: str = "unknown"
+    target_roles: tuple[str, ...] = ()
+    reaction_label: str | None = None
 
     @property
     def compatibility_label(self) -> str:
@@ -281,7 +283,7 @@ def _parse_manifest(directory: Path) -> ExtensionPackage:
         if not isinstance(action, dict):
             raise ManifestError(f"{where} must be an object")
         required = {"id", "title", "description", "workflow"}
-        optional = {"default_shortcut"}
+        optional = {"default_shortcut", "target_roles", "reaction_label"}
         if not required <= action.keys() or action.keys() - required - optional:
             _require_exact_keys(action, required, where)
         action_id = _identifier(action["id"], f"{where}.id")
@@ -299,12 +301,28 @@ def _parse_manifest(directory: Path) -> ExtensionPackage:
         if shortcut is not None and (not isinstance(shortcut, str) or not shortcut.strip()
                                      or len(shortcut) > 64):
             raise ManifestError(f"{where}.default_shortcut must be non-empty text of at most 64 characters")
+        roles = action.get("target_roles")
+        reaction = action.get("reaction_label")
+        if ("target_roles" in action) != ("reaction_label" in action):
+            raise ManifestError(f"{where}: target_roles and reaction_label must be provided together")
+        if "target_roles" in action:
+            if (not isinstance(roles, list) or not 1 <= len(roles) <= 16
+                    or any(not isinstance(role, str) or not role.strip()
+                           or len(role) > 64 or any(ord(c) < 32 for c in role)
+                           for role in roles)):
+                raise ManifestError(f"{where}.target_roles must contain 1 to 16 non-empty roles")
+            roles = tuple(role.strip().casefold() for role in roles)
+            if len(set(roles)) != len(roles):
+                raise ManifestError(f"{where}.target_roles contains duplicate roles")
+            reaction = _text(reaction, "title")
         parsed_actions.append(ExtensionAction(
             id=action_id,
             extension_id=extension_id,
             title=_text(action["title"], "title"),
             description=_text(action["description"], "description"),
             workflow=tuple(workflow),
+            target_roles=tuple(roles or ()),
+            reaction_label=reaction,
             default_shortcut=shortcut.strip() if shortcut is not None else None,
         ))
 

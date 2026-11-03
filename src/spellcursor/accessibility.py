@@ -1,20 +1,16 @@
-"""Read only Discord's exposed accessibility tree; never interpret absence as deletion."""
+"""Read exposed accessibility trees with bundled policies; absence is not deletion."""
 from __future__ import annotations
 
-import re
 import time
 import json
 import subprocess
 import sys
-from dataclasses import dataclass
-from typing import Protocol
 
 from qtpy.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 
 DEFAULT_READ_TIMEOUT = 3.0
 MAX_READ_TIMEOUT = 12.0
 
-_ROW = re.compile(r"chat-messages-(\d+)-(\d+)\Z")
 # Parentless threads stay alive after a panel closes, until their bounded read exits.
 _RUNNING: set[QThread] = set()
 
@@ -27,64 +23,19 @@ class _BusUnavailable(Exception):
     pass
 
 
-@dataclass(frozen=True)
-class MessageIdentity:
-    """An adapter-provided conversation and message identity from accessible data."""
+# Public types retain their historical import path for existing callers.
+from .message_adapters import MessageIdentity, MessageAdapter
+from .bundled_extensions import (DEFAULT_MESSAGE_ADAPTER,
+    load_bundled_message_adapters, validate_message_adapter)
+# Compatibility alias only; all Discord behavior lives in the bundled extension.
+from spellcursor_extensions.discord import DiscordMessageAdapter
 
-    scope: str
-    message_id: str
-
-
-class MessageAdapter(Protocol):
-    """App-specific semantics layered over the shared AT-SPI transport."""
-
-    key: str
-    display_name: str
-    source_name: str
-    identity_name: str
-
-    def matches_application(self, name: str) -> bool: ...
-    def row_identity(self, accessible_id: str) -> MessageIdentity | None: ...
-    def content_field(self, accessible_id: str, message_id: str) -> str | None: ...
-
-
-class DiscordMessageAdapter:
-    key = 'discord'
-    display_name = 'Discord'
-    source_name = 'discord-accessibility'
-    identity_name = 'exposed-channel-message-id'
-
-    def matches_application(self, name):
-        return name.casefold() == 'discord'
-
-    def row_identity(self, accessible_id):
-        match = _ROW.fullmatch(accessible_id)
-        if not match:
-            return None
-        channel_id, message_id = match.groups()
-        return MessageIdentity(f'discord:{channel_id}', message_id)
-
-    @staticmethod
-    def content_field(accessible_id, message_id):
-        for field, prefix in (('text', 'message-content-'),
-                              ('author', 'message-username-'),
-                              ('source_time', 'message-timestamp-')):
-            if accessible_id == prefix + message_id:
-                return field
-        return None
-
-
-_ADAPTERS: dict[str, MessageAdapter] = {'discord': DiscordMessageAdapter()}
+_ADAPTERS: dict[str, MessageAdapter] = load_bundled_message_adapters()
 
 
 def register_adapter(adapter: MessageAdapter):
     """Register an in-process adapter implementation under a stable key."""
-    if (not isinstance(adapter.key, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', adapter.key)
-            or not all(isinstance(getattr(adapter, field, None), str) and getattr(adapter, field)
-                       for field in ('display_name', 'source_name', 'identity_name'))
-            or not all(callable(getattr(adapter, field, None))
-                       for field in ('matches_application', 'row_identity', 'content_field'))):
-        raise ValueError('invalid accessibility message adapter')
+    validate_message_adapter(adapter)
     if adapter.key in _ADAPTERS and _ADAPTERS[adapter.key] is not adapter:
         raise ValueError(f'accessibility adapter already registered: {adapter.key}')
     _ADAPTERS[adapter.key] = adapter
@@ -118,7 +69,7 @@ def _open_accessibility_bus():
         raise _BusUnavailable from error
 
 
-def read_snapshot(*, application=None, adapter='discord', process_id=None, max_nodes=6000,
+def read_snapshot(*, application=None, adapter=DEFAULT_MESSAGE_ADAPTER, process_id=None, max_nodes=6000,
                   timeout=DEFAULT_READ_TIMEOUT, cancelled=None, allow_inactive=False,
                   _visible_nodes=None):
     """Return visible, exactly identified rows. Incomplete reads retain no deletion meaning.
@@ -371,7 +322,7 @@ def read_snapshot(*, application=None, adapter='discord', process_id=None, max_n
     return result
 
 
-def scroll_messages(direction, *, adapter='discord', process_id=None, cancelled=None,
+def scroll_messages(direction, *, adapter=DEFAULT_MESSAGE_ADAPTER, process_id=None, cancelled=None,
                     allow_inactive=False, timeout=DEFAULT_READ_TIMEOUT):
     """Move one exposed edge row using AT-SPI's native component operation."""
     if direction not in ('up', 'down'):
@@ -569,7 +520,7 @@ def read_element_at_point(x, y, *, timeout=2.4):
 class _ReadThread(QThread):
     snapshot = Signal(object)
 
-    def __init__(self, reader, direction=None, allow_inactive=False, adapter='discord',
+    def __init__(self, reader, direction=None, allow_inactive=False, adapter=DEFAULT_MESSAGE_ADAPTER,
                  scan_timeout=DEFAULT_READ_TIMEOUT):
         super().__init__()
         self.reader = reader
@@ -603,7 +554,7 @@ class _ReadThread(QThread):
                                 'status': f'{label} accessibility read failed; retrying', 'complete': False})
 
 
-def _isolated_snapshot(cancelled, allow_inactive, direction, adapter='discord',
+def _isolated_snapshot(cancelled, allow_inactive, direction, adapter=DEFAULT_MESSAGE_ADAPTER,
                        timeout=DEFAULT_READ_TIMEOUT):
     # libatspi owns native caches; keep them off Qt worker threads and outside
     # the UI process. A failed read must never corrupt the overlay or journal.
@@ -687,7 +638,7 @@ def capture_worker():
             timeout = min(MAX_READ_TIMEOUT, max(0.0, float(sys.argv[index + 1])))
         except (IndexError, ValueError):
             timeout = DEFAULT_READ_TIMEOUT
-    adapter = 'discord'
+    adapter = DEFAULT_MESSAGE_ADAPTER
     if '--adapter' in sys.argv:
         index = sys.argv.index('--adapter')
         if index + 1 < len(sys.argv):
@@ -729,7 +680,7 @@ class AccessibilityCapture(QObject):
     failed = Signal(str)
 
     def __init__(self, *, parent=None, interval_ms=750, reader=read_snapshot,
-                 adapter='discord', scan_timeout=DEFAULT_READ_TIMEOUT):
+                 adapter=DEFAULT_MESSAGE_ADAPTER, scan_timeout=DEFAULT_READ_TIMEOUT):
         super().__init__(parent)
         self.allow_inactive = False
         self._reader = reader
@@ -849,3 +800,4 @@ class AccessibilityCapture(QObject):
 
 if __name__ == '__main__' and '--capture-worker' in sys.argv:
     raise SystemExit(capture_worker())
+

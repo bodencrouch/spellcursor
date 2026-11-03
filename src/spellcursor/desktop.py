@@ -4,13 +4,14 @@ import math
 from datetime import datetime, timezone
 import json
 
-from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, QSettings, QStandardPaths, QTimer, Qt, QVariantAnimation, QEasingCurve
+from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, QSettings, QStandardPaths, QTimer, Qt, QVariantAnimation, QEasingCurve, Slot
 from qtpy.QtGui import QImage, QRegion, QPainter, QColor, QMouseEvent, QIcon, QPixmap, QFont, QFontMetricsF, QPen, QTextDocument, QTextCursor, QTextBlockFormat, QTextCharFormat, QCursor, QKeySequence
 from qtpy.QtWidgets import (QApplication, QFileDialog, QMenu, QMessageBox,
     QToolTip, QFrame, QHBoxLayout, QPushButton, QTextEdit, QWidget, QSystemTrayIcon,
     QGraphicsOpacityEffect, QShortcut)
 
 from .accessibility import AccessibilityCapture
+from .bundled_extensions import DEFAULT_ADAPTER
 from .archive import ArchiveWindow, save_text
 from .journal import Journal, export_records
 from .spool import ObservationSpool, SpoolError, SpoolFull
@@ -19,6 +20,7 @@ from .appearance import APPEARANCE as A
 from .notes import NoteEditor, NotesWindow
 from .extensions import BUILTIN_ACTION_IDS, current_platform, discover_extensions
 from .extension_settings import ActionSettingsDialog
+from .drag_reactions import matching_reactions, validated_target
 
 
 class SelectionHandle(QPushButton):
@@ -166,7 +168,7 @@ class DesktopSpellcursor(WrapCanvas):
         self.history.erase_requested.connect(self.erase_local_history)
         self.snapshot_window = None
         app_data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
-        self.extension_catalog = discover_extensions(app_data, app_id='discord', platform=current_platform())
+        self.extension_catalog = discover_extensions(app_data, app_id=DEFAULT_ADAPTER.key, platform=current_platform())
         self._action_specs = {action.id: action for action in self.extension_catalog.actions}
         self._action_shortcuts = []
         self._install_action_shortcuts()
@@ -221,7 +223,7 @@ class DesktopSpellcursor(WrapCanvas):
         self._readers = [self.magnified_text]
         self.shade = ReadingShade(self)
         self.handles = []
-        self.animation.stateChanged.connect(lambda *_: self.update_mask())
+        self.animation.stateChanged.connect(self.update_mask)
         self.source.snapshot_ready.connect(self.accept_snapshot)
         self.source.failed.connect(self.source_failed)
         if hasattr(self.source, 'element_ready'):
@@ -256,11 +258,14 @@ class DesktopSpellcursor(WrapCanvas):
             self.tray.show()
         # The user requested continuous local backup by default. They can pause
         # it from the wand menu or tray; paused state is remembered on restart.
+        self._startup_timer = QTimer(self, singleShot=True)
         if self._owns_journal and QSettings().value('captureEnabled', True, type=bool):
-            QTimer.singleShot(0, self.start_capture)
+            self._startup_timer.timeout.connect(self.start_capture)
         else:
-            QTimer.singleShot(0, self.recover_pending)
+            self._startup_timer.timeout.connect(self.recover_pending)
+        self._startup_timer.start(0)
 
+    @Slot()
     def update_mask(self):
         region = (QRegion(self.handle_rect().adjusted(-6,-6,6,6).toAlignedRect(), QRegion.Ellipse)
                   if self.show_handle else QRegion())
@@ -281,7 +286,7 @@ class DesktopSpellcursor(WrapCanvas):
         if self._drag and self._generic_target:
             x,y,w,h = self._generic_target['bounds']
             origin = self.geometry().topLeft()
-            region |= QRegion(QRect(x-origin.x(),y-origin.y(),w,h).adjusted(-8,-8,8,8))
+            region |= QRegion(QRectF(x-origin.x(),y-origin.y(),w,h).adjusted(-8,-8,8,8).toAlignedRect())
         focused = QApplication.focusWidget()
         focused_key = focused.edge_key if focused in self.handles else None
         edges = self.edge_handles()
@@ -461,19 +466,22 @@ class DesktopSpellcursor(WrapCanvas):
             x,y,w,h = self._generic_target['bounds']
             origin = self.geometry().topLeft()
             rect = QRectF(x-origin.x(),y-origin.y(),w,h)
+            reactions = self._element_reactions(self._generic_target)
+            color = QColor(A['accent'] if reactions else A['provisional'])
             if self.feedback.state() == QVariantAnimation.Running and self._feedback_kind == 'catch':
                 progress = min(1.0, self.feedback.currentTime()/max(1,self.feedback.duration()))
                 pulse = self._ease_out.valueForProgress(min(1,progress/.4)) if progress <= .4 else 1-self._ease_out.valueForProgress(min(1,(progress-.4)/.6))
                 spread = 3 + 7*pulse
-                halo = QColor(A['provisional'])
+                halo = QColor(color)
                 halo.setAlpha(round(76*pulse))
                 self._paint_border(painter, rect.adjusted(-spread,-spread,spread,spread), halo)
-            self._paint_border(painter, rect.adjusted(-3,-3,3,3), QColor(A['provisional']))
+            self._paint_border(painter, rect.adjusted(-3,-3,3,3), color)
             label = ' · '.join(part for part in (self._generic_target['role'], self._generic_target['name']) if part)
             font = painter.font()
             font.setPixelSize(A['buttonFontPx'])
             painter.setFont(font)
-            hint = 'Release for options · selection stays pinned'
+            hint = (reactions[0].reaction_label if reactions else
+                    'Release for options · selection stays pinned')
             width = min(340, max(painter.fontMetrics().horizontalAdvance(label),
                                   painter.fontMetrics().horizontalAdvance(hint))+18)
             badge = QRectF(max(4,min(self.width()-width-4,rect.left())),
@@ -606,7 +614,7 @@ class DesktopSpellcursor(WrapCanvas):
         try:
             if not self._capture_session_id:
                 self._capture_session_id = self.journal.start_capture_session(
-                    'discord-accessibility')
+                    DEFAULT_ADAPTER.source_name)
             if had_gap:
                 recorded = self.journal.record_capture_status(self._capture_session_id,
                     status='Coverage tracking resumed; the earlier interval may be incomplete.',
@@ -622,7 +630,7 @@ class DesktopSpellcursor(WrapCanvas):
         self._coverage_retry.stop()
         self._coverage_warning = ''
         if self.tray is not None:
-            self.tray.setToolTip('Spellcursor · Discord accessibility backup is active. Right-click to pause.')
+            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is active. Right-click to pause.')
         self.status(self._status)
         return True
 
@@ -652,18 +660,19 @@ class DesktopSpellcursor(WrapCanvas):
         if self._owns_journal:
             QSettings().setValue('captureEnabled', True)
         if self.tray is not None:
-            self.tray.setToolTip('Spellcursor · Discord accessibility backup is active. Right-click to pause.')
+            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is active. Right-click to pause.')
         self.source.start()
-        self.status('Observing Discord and backing up exposed messages locally.')
+        self.status(f'Observing {DEFAULT_ADAPTER.display_name} and backing up exposed messages locally.')
 
     def pause_capture(self):
-        if not self.running:
+        if self._ignore_snapshots_until_started and not self.running:
             return
+        self._ignore_snapshots_until_started = True
         self.running = False
         if self._owns_journal:
             QSettings().setValue('captureEnabled', False)
         if self.tray is not None:
-            self.tray.setToolTip('Spellcursor · Discord accessibility backup is paused. Right-click to resume.')
+            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is paused. Right-click to resume.')
         self.source.stop()
         self.finish_capture_session('Paused by user')
         self.selecting = False
@@ -698,8 +707,8 @@ class DesktopSpellcursor(WrapCanvas):
         observations = [dict(scope=scope, message_id=message['id'],
             text=message['text'], author=message.get('author',''),
             source_time=message.get('source_time',''),
-            source=message.get('source','discord-accessibility'),
-            identity=message.get('identity','exposed-channel-message-id'), observed_at=at,
+            source=message.get('source',DEFAULT_ADAPTER.source_name),
+            identity=message.get('identity',DEFAULT_ADAPTER.identity_name), observed_at=at,
             accessible_details=message.get('accessible_details')) for message in snapshot['messages']]
         # The whole visible batch reaches the private durable spool before any
         # journal checkpoint or observation write is attempted.
@@ -780,11 +789,23 @@ class DesktopSpellcursor(WrapCanvas):
             return -1
         return super()._drag_index(point)
 
+    def _describe(self):
+        super()._describe()
+        if getattr(self, '_drag', None) and getattr(self, '_generic_target', None):
+            reactions = self._element_reactions(self._generic_target)
+            hint = reactions[0].reaction_label if reactions else 'Release for options'
+            self.setAccessibleDescription(
+                self.accessibleDescription() + f' {hint}; selected messages stay pinned. '
+                'Role match only; app identity unavailable.')
+
     def accept_element(self, target):
         if not self._drag:
             return
         point = QCursor.pos()
-        target = target if target and QRectF(*target['bounds']).contains(point) else None
+        target = validated_target(target)
+        target = target if target and QRectF(*target['bounds']).contains(QPointF(point)) else None
+        if target and 'point' in target and target['point'] != (point.x(), point.y()):
+            target = None
         key = tuple(target.get(field, '') for field in ('role', 'name', 'description')) + tuple(target['bounds']) if target else None
         changed = key != self._generic_key
         self._generic_key = key
@@ -793,7 +814,9 @@ class DesktopSpellcursor(WrapCanvas):
             if changed:
                 self._start_feedback('catch')
                 label = ' · '.join(part for part in (target['role'], target['name']) if part)
-                self.status(f'Recognized {label}. Release for options; selected messages stay pinned.')
+                reactions = self._element_reactions(target)
+                hint = reactions[0].reaction_label if reactions else 'Release for options'
+                self.status(f'Recognized {label}. {hint}; selected messages stay pinned. App identity unavailable.')
             self._restore_drag_baseline()
             local = self.mapFromGlobal(point)
             self._free_center = QPointF(local)
@@ -801,6 +824,7 @@ class DesktopSpellcursor(WrapCanvas):
                                A['circleSize'],A['circleSize']),wrapped=False)
         self.update_mask()
         self.update()
+        self._describe()
 
     def _restore_drag_baseline(self):
         """Keep a cross-app probe provisional; preserve the committed message intent."""
@@ -818,7 +842,17 @@ class DesktopSpellcursor(WrapCanvas):
             -A['acquirePx'], -A['acquirePx'], A['acquirePx'], A['acquirePx']).contains(point)
             for target in self.targets)
 
+    def _element_reactions(self, target):
+        settings = QSettings()
+        return matching_reactions(
+            self.extension_catalog, target,
+            hidden=settings.value('hiddenActions', [], type=list),
+            order=settings.value('actionOrder', [], type=list))
+
     def show_element_actions(self, target, point):
+        target = validated_target(target)
+        if target is None:
+            return
         menu = QMenu(self)
         menu.setTitle(target['name'] or target['role'] or 'Recognized element')
         for label, value in (('Copy accessible name',target['name']),
@@ -827,7 +861,18 @@ class DesktopSpellcursor(WrapCanvas):
             action = menu.addAction(label)
             action.setEnabled(bool(value))
             action.triggered.connect(lambda _checked=False, text=value: QApplication.clipboard().setText(text))
-        menu.exec(point)
+        reactions = self._element_reactions(target)
+        if reactions:
+            menu.addSeparator()
+            for reaction in reactions:
+                action = menu.addAction(f'{reaction.title} · {reaction.extension_id}')
+                action.setToolTip(reaction.description + ' Role match only; app identity unavailable.')
+                action.triggered.connect(
+                    lambda _checked=False, item=reaction: self._run_extension_action(item))
+        try:
+            menu.exec(point)
+        finally:
+            menu.deleteLater()
 
     def flush_pending(self):
         if not self._ensure_spool():
@@ -1211,7 +1256,7 @@ class DesktopSpellcursor(WrapCanvas):
         # away from the current app until the user actually interacts with Spellcursor.
         # A pointer press continues through WrapCanvas.mousePressEvent, which
         # assigns Spellcursor focus for in-mode keyboard navigation and shortcuts.
-        self.status('Selection mode · Ctrl toggles, Shift extends. Escape returns clicks to Discord.')
+        self.status(f'Selection mode · Ctrl toggles, Shift extends. Escape returns clicks to {DEFAULT_ADAPTER.display_name}.')
 
     def end_selection(self):
         self.selecting = False
@@ -1239,6 +1284,8 @@ class DesktopSpellcursor(WrapCanvas):
             or any(self.run_rect(run).adjusted(-9,-9,9,9).contains(self._press)
                    for run in self.selected_runs()))
         target = self._generic_target if self._drag and self._drag_index(event.position()) < 0 else None
+        if target and not QRectF(*target['bounds']).contains(event.globalPosition()):
+            target = None
         super().mouseReleaseEvent(event)
         if hasattr(self.source,'cancel_element_probe'):
             self.source.cancel_element_probe()
@@ -1255,6 +1302,7 @@ class DesktopSpellcursor(WrapCanvas):
         self.update_mask()
         self.update()
         self._press = None
+        self._describe()
 
     def mouseMoveEvent(self, event):
         if self._drag and hasattr(self.source,'request_element'):
@@ -1273,6 +1321,7 @@ class DesktopSpellcursor(WrapCanvas):
         if self._drag:
             self.show_handle = self._hover < 0
             self.update()
+            self._describe()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_N and event.modifiers() & Qt.ControlModifier:
@@ -1313,6 +1362,7 @@ class DesktopSpellcursor(WrapCanvas):
                 QMessageBox.warning(None, 'Backup queue unavailable',
                     'Spellcursor could not verify the pending recovery queue. The latest visible snapshot '
                     'may not have been retained.')
+        self._startup_timer.stop()
         self.animation.stop()
         self.feedback.stop()
         self._toolbar_delay.stop()

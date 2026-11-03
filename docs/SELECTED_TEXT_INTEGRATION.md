@@ -3,11 +3,12 @@
 This patch integrates the existing trusted Python runtime into the real Lens
 snapshot review window. The bundled action is available by default after OCR
 rows are selected in supported POSIX source/wheel installations. It does not run
-at startup or grant Python access by default. Frozen builds (including the
-current AppImage) visibly disable this action: their executable is not a Python
-interpreter and the build does not supply the standalone worker/source contract.
-The runtime also rejects direct execution in frozen builds. Existing snapshot
-OCR and magnification remain available. A dedicated packaged worker is future work.
+at startup or grant Python access by default. Frozen builds use a separate bundled worker executable and exact reviewable
+Python source. The action is disabled if either is missing, and the runtime
+rejects execution before consent when the worker is unavailable. There is no
+system-Python fallback or GUI relaunch. Existing snapshot OCR and magnification
+remain available. See [the runtime guide](TRUSTED_PYTHON_RUNTIME.md) for packaging
+checks and limitations.
 Existing desktop startup, the default Discord accessibility adapter, capture
 settings, journal and JSON-only extension manifests are unchanged.
 

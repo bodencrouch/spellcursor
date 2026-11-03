@@ -79,6 +79,38 @@ def _kill_group(process: subprocess.Popen) -> None:
         pass
 
 
+def _worker_command() -> list[str]:
+    """Use a fixed bundled worker, never treat the Lens bootloader as Python.
+
+    The AppImage contains two independent onedir bundles. The worker owns its
+    embedded interpreter and libraries; no installed Python or PATH lookup is
+    needed. Other frozen layouts fail closed rather than guessing an executor.
+    """
+    if getattr(sys, "frozen", False):
+        worker = (Path(sys.executable).resolve().parent.parent /
+                  "lens-extension-worker" / "lens-extension-worker")
+        if not worker.is_file() or not os.access(worker, os.X_OK):
+            raise RuntimeError(
+                "Trusted Python runner unavailable in frozen builds without "
+                "the bundled lens-extension-worker executable")
+        return [str(worker)]
+    worker = Path(__file__).with_name("_extension_worker.py")
+    if not worker.is_file():
+        raise RuntimeError("Trusted Python worker source is missing")
+    return [sys.executable, "-I", "-S", str(worker)]
+
+
+def runtime_available() -> bool:
+    """Non-executing availability check; not consent or a sandbox guarantee."""
+    if os.name != "posix":
+        return False
+    try:
+        _worker_command()
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
 def _invoke(payload: bytes, timeout: float, cancelled=None) -> tuple[str, bytes]:
     """Bound pipe reads and wall time on POSIX, including inherited child pipes.
 
@@ -86,12 +118,12 @@ def _invoke(payload: bytes, timeout: float, cancelled=None) -> tuple[str, bytes]
     No memory limit, filesystem/network isolation or adversarial containment is
     promised. This is a trusted-code failure boundary only.
     """
-    worker = Path(__file__).with_name("_extension_worker.py")
+    command = _worker_command()
     with tempfile.TemporaryFile() as input_file, tempfile.TemporaryDirectory(prefix="lens-python-") as workdir:
         input_file.write(payload)
         input_file.seek(0)
         process = subprocess.Popen(
-            [sys.executable, "-I", "-S", str(worker)],
+            command,
             stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True,
             cwd=workdir, env={"PATH": os.defpath, "LANG": "C.UTF-8"},
@@ -166,10 +198,9 @@ def run_extension(
     best-effort process-group cleanup; it cannot roll back code side effects or
     contain trusted code that escapes its group.
     """
-    if getattr(sys, "frozen", False):
-        raise RuntimeError("Trusted Python runner is unavailable in frozen builds; use a source or wheel installation")
     if os.name != "posix":
         raise RuntimeError("Trusted Python runner currently supports POSIX hosts only")
+    _worker_command()  # Fail before asking for approval or requesting selected data.
     if (type(timeout) not in (int, float) or not math.isfinite(timeout)
             or not 0 < timeout <= 60):
         raise ValueError("timeout must be finite and between 0 and 60 seconds")

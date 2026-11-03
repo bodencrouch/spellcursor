@@ -57,8 +57,9 @@ Focus changes, disabled accessibility, source layout changes, permissions and st
 ## Bundled selected-text action
 
 In POSIX source/wheel installations, the frozen snapshot review includes a
-default-available selected-text Python action. AppImage/frozen builds visibly
-disable this action pending packaged-worker support. Select reviewed OCR rows and choose **Review selected-text extension…**.
+default-available selected-text Python action. AppImage/frozen builds require the
+bundled standalone worker and exact reviewable source; the action stays disabled
+if either is missing. Select reviewed OCR rows and choose **Review selected-text extension…**.
 Every run requires exact-source review and separate one-time code/data consent;
 nothing executes automatically. Work runs in the background and is cancelled
 when its selection changes. See [integration and limits](docs/SELECTED_TEXT_INTEGRATION.md).

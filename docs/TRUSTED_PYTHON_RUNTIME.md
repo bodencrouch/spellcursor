@@ -122,3 +122,62 @@ This slice adds five files on top of
 `4d1aaa7b2632f5193112314ff45ddfefac6c79fd`: the runner, its worker, runtime tests,
 this guide and the synthetic example. Existing SDK/source files are unchanged.
 No local UX, Discord defaults or pause-capture changes are included.
+
+## Frozen Linux / AppImage worker
+
+The AppImage build now creates **two independent PyInstaller onedir bundles**:
+`usr/lib/lens/lens` for the GUI and
+`usr/lib/lens-extension-worker/lens-extension-worker` for trusted execution.
+The host never passes Python interpreter flags to its own GUI bootloader and
+never searches PATH for a system Python. Source/wheel installations retain the
+existing `python -I -S` worker path. Missing/non-executable bundled workers fail
+before consent or selected-text access; missing reviewable starter source also
+disables the UI action.
+
+The worker is a separate minimal console program with its own embedded Python
+and libraries, not a GUI relaunch mode. Its environment excludes inherited
+Python paths, loader paths and PyInstaller process-state variables. The existing
+per-run exact-source approval, separately granted text snapshot, limits,
+cancellation, and best-effort POSIX process-group cleanup remain unchanged.
+This is still unsandboxed trusted Python with the user's OS privileges.
+
+The build explicitly copies `lens_extensions/selected_text.py` as source data
+so the consent dialog displays the exact bytes snapshotted by the runtime. A
+mandatory build gate checks that copy against the project source, runs only a
+fixed synthetic selected-text fixture, and verifies denied text access before
+appimagetool is allowed to package the AppDir. No build-time consent cache or
+runtime automatic grant is created. The verifier is not a substitute for the
+host's per-run approval.
+
+The minimal frozen worker supports the bundled selected-text starter. Dynamic
+imports are limited to modules collected into that worker; arbitrary installed
+Python packages and the entire standard library are **not** promised. An add-on
+with additional imports needs an explicitly maintained worker dependency/build
+configuration, or a source/wheel install. Do not silently fall back to an
+unverified interpreter. Windows remains unsupported by the POSIX supervisor.
+
+Build using `scripts/build-appimage.py` in the prepared build environment with
+PyInstaller, PySide6, Tesseract assets and appimagetool already present. The worker
+requires no installed Python on the destination computer. The expected layout
+uses PyInstaller 6's `_internal` convention, as does the existing GUI packaging.
+
+Implementation references:
+- https://www.pyinstaller.org/en/stable/runtime-information.html
+- https://pyinstaller.org/en/stable/common-issues-and-pitfalls.html
+- https://pyinstaller.org/en/stable/advanced-topics.html
+
+Current verification (November 3, 2026): a real Linux x86-64 AppImage was built
+with temporary PyInstaller 6.22.3 and official AppImage tools. The extracted
+worker passes synthetic granted/denied text checks; a separately frozen Qt
+validation executable passes exact-source, initially unchecked consent and
+repeated deny/approve/deny tests. The AppImage's version check passes.
+
+The legacy full self-test currently fails at `import gi`: this build's Python
+3.12 environment lacked PyGObject. System Python 3.13 has PyGObject but lacks
+the Atspi-2.0 typelib. This artifact is therefore a worker/packaging validation
+build, not a fully validated desktop release. Live capture, normal FUSE launch,
+clean-machine and other-distribution acceptance remain unverified.
+
+For distribution-specific Tesseract locations set `LENS_TESSDATA_DIR`. Set
+`LENS_APPIMAGE_RUNTIME` to a verified official runtime file to avoid fetching a
+moving runtime during packaging. Missing configured inputs fail before builds.

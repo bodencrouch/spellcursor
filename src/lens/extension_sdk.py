@@ -45,7 +45,7 @@ class OperationCapability:
 OPERATION_CAPABILITIES = MappingProxyType({
     item.operation: item for item in (
         OperationCapability("lens.accessibility.open", ("accessibility.ui",),
-                            "Open the host-owned accessibility Lens. No capture, pixels or data are granted to the package; capture requires explicit user choice in the host."),
+                            "Open host-owned frozen and opt-in live accessibility tools. No capture, pixels or data are granted to the package; live capture requires separate per-run confirmation in the host."),
         OperationCapability("lens.capture.toggle", ("capture.control",),
                             "Pause or resume Lens observation capture."),
         OperationCapability("lens.selection.mode", ("selection.control",),

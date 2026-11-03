@@ -48,3 +48,16 @@ No tests or suites were added/run. No additional live desktop screenshot was
 attempted. Existing Discord observation was represented by an inert source in
 the inline UI check. Native compositor behavior and packaged AppImage execution
 were not revalidated in this step.
+
+
+## Explicit live choice
+
+The same chooser now includes **Live X11 region magnifier**. **Open live
+magnifier** opens a stopped viewer, not a stream. Choose an area, then Start
+and accept the existing per-run ongoing-capture warning. Switching modes or
+closing the parent accessibility control stops and clears the live view.
+Closing live mode alone does not quit normal Lens/Discord observation.
+The public extension operation still grants only UI access, never live pixels.
+See [live X11 scope and limits](LIVE_X11.md), including the partial native
+verification record. No additional capture or automated suite was used for this
+packaged integration.

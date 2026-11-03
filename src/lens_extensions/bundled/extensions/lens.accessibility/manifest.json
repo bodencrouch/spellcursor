@@ -1,7 +1,7 @@
 {
   "actions": [
     {
-      "description": "Bundled frozen-screen reading, magnification and selected-text tools. Choose capture method and approve capture in Lens; no pixels are exposed to the extension.",
+      "description": "Bundled frozen-screen reading and opt-in live X11 magnification. Opening tools captures nothing; live Start requires separate confirmation. No pixels are exposed to the extension.",
       "id": "lens.accessibility.open-tools",
       "title": "Open accessibility Lens",
       "workflow": [

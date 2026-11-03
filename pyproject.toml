@@ -21,6 +21,7 @@ testpaths = ["tests"]
 [project.scripts]
 lens = "lens.app:main"
 lens-accessibility = "lens.frozen_overlay:main"
+lens-live = "lens.live_overlay:main"
 
 [tool.setuptools.package-data]
 lens = ["assets/*.json"]

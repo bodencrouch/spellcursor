@@ -11,6 +11,7 @@ from qtpy.QtWidgets import (QApplication, QFileDialog, QMenu, QMessageBox,
     QGraphicsOpacityEffect, QShortcut)
 
 from .accessibility import AccessibilityCapture
+from .bundled_extensions import DEFAULT_ADAPTER
 from .archive import ArchiveWindow, save_text
 from .journal import Journal, export_records
 from .spool import ObservationSpool, SpoolError, SpoolFull
@@ -166,7 +167,7 @@ class DesktopSpellcursor(WrapCanvas):
         self.history.erase_requested.connect(self.erase_local_history)
         self.snapshot_window = None
         app_data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
-        self.extension_catalog = discover_extensions(app_data, app_id='discord', platform=current_platform())
+        self.extension_catalog = discover_extensions(app_data, app_id=DEFAULT_ADAPTER.key, platform=current_platform())
         self._action_specs = {action.id: action for action in self.extension_catalog.actions}
         self._action_shortcuts = []
         self._install_action_shortcuts()
@@ -606,7 +607,7 @@ class DesktopSpellcursor(WrapCanvas):
         try:
             if not self._capture_session_id:
                 self._capture_session_id = self.journal.start_capture_session(
-                    'discord-accessibility')
+                    DEFAULT_ADAPTER.source_name)
             if had_gap:
                 recorded = self.journal.record_capture_status(self._capture_session_id,
                     status='Coverage tracking resumed; the earlier interval may be incomplete.',
@@ -622,7 +623,7 @@ class DesktopSpellcursor(WrapCanvas):
         self._coverage_retry.stop()
         self._coverage_warning = ''
         if self.tray is not None:
-            self.tray.setToolTip('Spellcursor · Discord accessibility backup is active. Right-click to pause.')
+            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is active. Right-click to pause.')
         self.status(self._status)
         return True
 
@@ -652,9 +653,9 @@ class DesktopSpellcursor(WrapCanvas):
         if self._owns_journal:
             QSettings().setValue('captureEnabled', True)
         if self.tray is not None:
-            self.tray.setToolTip('Spellcursor · Discord accessibility backup is active. Right-click to pause.')
+            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is active. Right-click to pause.')
         self.source.start()
-        self.status('Observing Discord and backing up exposed messages locally.')
+        self.status(f'Observing {DEFAULT_ADAPTER.display_name} and backing up exposed messages locally.')
 
     def pause_capture(self):
         if not self.running:
@@ -663,7 +664,7 @@ class DesktopSpellcursor(WrapCanvas):
         if self._owns_journal:
             QSettings().setValue('captureEnabled', False)
         if self.tray is not None:
-            self.tray.setToolTip('Spellcursor · Discord accessibility backup is paused. Right-click to resume.')
+            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is paused. Right-click to resume.')
         self.source.stop()
         self.finish_capture_session('Paused by user')
         self.selecting = False
@@ -698,8 +699,8 @@ class DesktopSpellcursor(WrapCanvas):
         observations = [dict(scope=scope, message_id=message['id'],
             text=message['text'], author=message.get('author',''),
             source_time=message.get('source_time',''),
-            source=message.get('source','discord-accessibility'),
-            identity=message.get('identity','exposed-channel-message-id'), observed_at=at,
+            source=message.get('source',DEFAULT_ADAPTER.source_name),
+            identity=message.get('identity',DEFAULT_ADAPTER.identity_name), observed_at=at,
             accessible_details=message.get('accessible_details')) for message in snapshot['messages']]
         # The whole visible batch reaches the private durable spool before any
         # journal checkpoint or observation write is attempted.
@@ -1211,7 +1212,7 @@ class DesktopSpellcursor(WrapCanvas):
         # away from the current app until the user actually interacts with Spellcursor.
         # A pointer press continues through WrapCanvas.mousePressEvent, which
         # assigns Spellcursor focus for in-mode keyboard navigation and shortcuts.
-        self.status('Selection mode · Ctrl toggles, Shift extends. Escape returns clicks to Discord.')
+        self.status(f'Selection mode · Ctrl toggles, Shift extends. Escape returns clicks to {DEFAULT_ADAPTER.display_name}.')
 
     def end_selection(self):
         self.selecting = False

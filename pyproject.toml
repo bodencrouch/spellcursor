@@ -22,3 +22,7 @@ spellcursor = "spellcursor.app:main"
 
 [tool.setuptools.package-data]
 spellcursor = ["assets/*.json"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["spellcursor", "spellcursor.*", "spellcursor_extensions", "spellcursor_extensions.*"]

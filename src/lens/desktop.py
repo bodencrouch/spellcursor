@@ -167,8 +167,10 @@ class DesktopLens(WrapCanvas):
         self.history.note_requested.connect(self.show_message_notes)
         self.history.erase_requested.connect(self.erase_local_history)
         self.snapshot_window = None
+        self.accessibility_window = None
         app_data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
-        self.extension_catalog = discover_extensions(app_data, app_id=DEFAULT_ADAPTER.key, platform=current_platform())
+        from .bundled_extensions import load_action_catalog
+        self.extension_catalog = load_action_catalog(app_data, app_id=DEFAULT_ADAPTER.key, platform=current_platform())
         self._action_specs = {action.id: action for action in self.extension_catalog.actions}
         self._action_shortcuts = []
         self._install_action_shortcuts()
@@ -1091,6 +1093,16 @@ class DesktopLens(WrapCanvas):
         self.status('Local Lens history erased. Capture is paused; start it when you are ready.')
         return True
 
+    def show_accessibility(self):
+        """Bundled declarative action opens UI only, never captures automatically."""
+        if self.accessibility_window is None:
+            from .frozen_overlay import FloatingPortalLens
+            window = self.accessibility_window = FloatingPortalLens(backend='choose')
+            window.closed.connect(lambda: setattr(self, 'accessibility_window', None))
+            window.closed.connect(window.deleteLater)
+        self.accessibility_window.show()
+        self.accessibility_window.raise_()
+
     def show_snapshot(self):
         if self.snapshot_window is None:
             from .app import LensController
@@ -1109,6 +1121,7 @@ class DesktopLens(WrapCanvas):
             'lens.notes.tags': self.show_notes,
             'lens.history.open': self.show_history,
             'lens.snapshot.capture': self.show_snapshot,
+            'lens.accessibility.open': self.show_accessibility,
             'lens.reduce_motion.toggle': lambda: setattr(self, 'reduced_motion', not self.reduced_motion),
             'lens.quit': self.close,
         }
@@ -1236,7 +1249,7 @@ class DesktopLens(WrapCanvas):
                     menu.aboutToShow.connect(lambda target=item: target.setChecked(self.reduced_motion))
                 continue
             if hasattr(action, 'workflow'):
-                item = menu.addAction(action.display_title)
+                item = menu.addAction(action.title if action.extension_id == 'lens.accessibility' else action.display_title)
                 item.setToolTip(f'{action.description}\n\n{action.compatibility_detail}')
                 item.triggered.connect(
                     lambda _checked=False, target=action: self._run_extension_action(target))
@@ -1345,6 +1358,8 @@ class DesktopLens(WrapCanvas):
             event.accept()
 
     def closeEvent(self, event):
+        if self.accessibility_window is not None:
+            self.accessibility_window.close()
         if self.snapshot_window is not None and not self.snapshot_window.close():
             event.ignore()
             return

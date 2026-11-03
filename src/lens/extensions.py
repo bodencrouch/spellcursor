@@ -144,10 +144,13 @@ class ExtensionCatalog:
             if package.is_available(app_id=self.app_id, platform=self.platform)
             for action in package.actions
         )
-        return (*BUILTIN_ACTIONS, *contributed)
+        accessibility = tuple(action for action in contributed if action.id == "lens.accessibility.open-tools")
+        others = tuple(action for action in contributed if action.id != "lens.accessibility.open-tools")
+        return (*accessibility, *(action for action in BUILTIN_ACTIONS if action.id != "lens.accessibility.open"), *others)
 
 
 BUILTIN_ACTIONS: tuple[ActionSpec, ...] = (
+    ActionSpec("lens.accessibility.open", "Accessibility Lens", "Open the capture-method chooser without taking a screenshot.", "accessibility"),
     ActionSpec("lens.capture.toggle", "Capture", "Pause or resume visible accessibility capture.", "capture"),
     ActionSpec("lens.selection.mode", "Selection mode", "Choose how accessible items are added to the current selection.", "selection"),
     ActionSpec("lens.pass_through", "Pass through", "Temporarily let pointer input reach the app beneath Lens.", "overlay"),

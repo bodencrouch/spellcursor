@@ -1,0 +1,362 @@
+"""Floating Lens on an explicitly requested, frozen portal image.
+
+No continuous capture, global-to-desktop pixel inference, or startup capture.
+The review window owns the frozen pixels; overlay gestures select those pixels.
+"""
+import math
+import sys
+from qtpy.QtCore import Qt, QPoint, QRect, QRectF, Signal
+from qtpy.QtGui import QImage, QPainter, QColor
+from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox
+from lens.model import PixelRect
+from lens.screen_capture import CaptureSession, PortalScreenshotOperation, X11ScreenshotOperation, x11_capability, CaptureCapability
+from lens.selected_text_action import SelectedTextAction
+from .floating_overlay import FloatingLens, DragHandle, STYLE
+
+
+class FrozenImageTarget(QWidget):
+    closing = Signal()
+    mapping_changed = Signal()
+
+    def __init__(self, image):
+        super().__init__()
+        if image.isNull():
+            raise ValueError("The screenshot image is empty")
+        self.image = image.copy()
+        self.image.setDevicePixelRatio(1)
+        self.setWindowTitle("Lens · FROZEN screenshot · drag Lens over this image")
+        self.setAccessibleName("Frozen screenshot review, not the live desktop")
+        self.resize(960, 680)
+        self.setMinimumSize(200, 160)
+        self.horizontal = QScrollBar(Qt.Horizontal, self)
+        self.vertical = QScrollBar(Qt.Vertical, self)
+        self.horizontal.setAccessibleName("Pan frozen image horizontally")
+        self.vertical.setAccessibleName("Pan frozen image vertically")
+        self.horizontal.valueChanged.connect(self.mapping_updated)
+        self.vertical.valueChanged.connect(self.mapping_updated)
+        self.update_scrollbars()
+
+    def viewport_rect(self):
+        return QRectF(self.rect()).adjusted(12, 42, -28, -28)
+
+    def image_scale(self):
+        available = self.viewport_rect()
+        if self.image.isNull() or available.isEmpty():
+            return 0
+        # Extremely tall/wide images must still admit a usable Lens region.
+        # Excess content is explicitly pannable, not distorted or discarded.
+        return max(min(available.width() / self.image.width(), available.height() / self.image.height()),
+                   200 / self.image.width(), 100 / self.image.height())
+
+    def image_rect(self):
+        available = self.viewport_rect()
+        if self.image.isNull() or available.isEmpty():
+            return QRectF()
+        scale = self.image_scale()
+        width, height = self.image.width() * scale, self.image.height() * scale
+        return QRectF(available.x() + max(0, (available.width() - width) / 2) - self.horizontal.value(),
+                      available.y() + max(0, (available.height() - height) / 2) - self.vertical.value(), width, height)
+
+    def update_scrollbars(self):
+        if not hasattr(self, "horizontal"):
+            return
+        rect = self.viewport_rect()
+        self.horizontal.setGeometry(12, self.height() - 23, max(1, self.width() - 40), 16)
+        self.vertical.setGeometry(self.width() - 23, 42, 16, max(1, self.height() - 70))
+        scale = self.image_scale()
+        for bar, excess, page in ((self.horizontal, self.image.width() * scale - rect.width(), rect.width()),
+                                  (self.vertical, self.image.height() * scale - rect.height(), rect.height())):
+            bar.setPageStep(max(1, int(page)))
+            bar.setRange(0, max(0, math.ceil(excess)))
+            bar.setVisible(excess > 0)
+        self.mapping_updated()
+
+    def mapping_updated(self, *_):
+        self.mapping_changed.emit()
+        self.update()
+
+    def resizeEvent(self, event):
+        self.update_scrollbars()
+        super().resizeEvent(event)
+
+    def source_bounds(self, local_region):
+        """Map a fully contained review-window rectangle to original pixels."""
+        rect = self.image_rect()
+        selection = QRectF(local_region)
+        if (rect.isEmpty() or selection.isEmpty() or not rect.contains(selection)
+                or not self.viewport_rect().contains(selection)):
+            return None
+        sx, sy = self.image.width() / rect.width(), self.image.height() / rect.height()
+        left = max(0, math.floor((selection.x() - rect.x()) * sx))
+        top = max(0, math.floor((selection.y() - rect.y()) * sy))
+        right = min(self.image.width(), math.ceil((selection.x() + selection.width() - rect.x()) * sx))
+        bottom = min(self.image.height(), math.ceil((selection.y() + selection.height() - rect.y()) * sy))
+        return PixelRect(left, top, right - left, bottom - top)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#10151c"))
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(QRect(12, 7, self.width() - 24, 28), Qt.AlignLeft | Qt.AlignVCenter,
+                         "FROZEN screenshot · scrollbars pan enlarged images · source pixels stay unchanged")
+        painter.setClipRect(self.viewport_rect())
+        if not self.image.isNull():
+            painter.drawImage(self.image_rect(), self.image)
+
+    def closeEvent(self, event):
+        self.image = QImage()
+        self.closing.emit()
+        super().closeEvent(event)
+
+
+class FrozenLens(FloatingLens):
+    """Reviewed gestures over a frozen image, with native extension consent."""
+    closing = Signal()
+
+    def __init__(self, target, request_id, *, backend="portal"):
+        super().__init__(target)
+        self.capture_id = f"{backend}-frozen-{request_id}"
+        self.setWindowTitle("Lens · frozen screenshot selection")
+        self.recognize_button.setText("Read frozen pixels")
+        self.zoom_button.setAccessibleName("Magnify selected frozen source pixels")
+        self.zoom_popup.setWindowTitle("Lens · magnified frozen source pixels")
+        self.popup.setWindowTitle("Lens · selected frozen-image text")
+        self.status.setText("FROZEN · drag inside or resize corners, then Read")
+        self.setMinimumSize(150, 125)
+        # Replace the old example action with the native background action.
+        self.run_button.hide()
+        self.result.hide()
+        self.action = SelectedTextAction(self.popup)
+        self.popup.layout().addWidget(self.action)
+        self.popup.resize(430, 520)
+        target.closing.connect(self.close)
+        target.mapping_changed.connect(lambda: self.invalidate_capture("Image view changed · Read again"))
+
+    def selection_changed(self):
+        if not hasattr(self, "action"):
+            return
+        indices = sorted(self.rows.selectedIndexes(), key=lambda index: index.row())
+        text = "\n".join(self.rows.item(index.row()).text() for index in indices)
+        self.selection_hint.setText(f"{len(indices)} OCR rows selected")
+        self.action.set_selection(text)
+
+    def run_selected(self):
+        if hasattr(self, "action"):
+            self.action.run_selected()
+
+    def invalidate_capture(self, message=None, *, restore=True):
+        super().invalidate_capture(message, restore=restore)
+        if hasattr(self, "action"):
+            self.action.invalidate()
+        # Inherited gestures can update status; always identify frozen content.
+        if message and hasattr(self, "status"):
+            self.status.setText("FROZEN · " + message)
+
+    def capture_target(self):
+        if self.busy or self._closed:
+            return
+        self.invalidate_capture(restore=False)
+        try:
+            snapshot = self.target_snapshot()
+            bounds = self.target.source_bounds(snapshot[-1]) if snapshot is not None else None
+            if bounds is None:
+                self.status.setText("FROZEN · keep the outline entirely inside the displayed image")
+                return
+            image = self.target.image.copy(bounds.x, bounds.y, bounds.width, bounds.height)
+            if image.isNull():
+                raise ValueError("Frozen selection is empty")
+        except (RuntimeError, ValueError, AttributeError):
+            self.invalidate_capture("Frozen image unavailable")
+            return
+        # No hide/raise/delay or screen read: copy original frozen pixels only.
+        self.capture_bounds = bounds
+        self.last_capture = image
+        self.zoom_button.setEnabled(True)
+        self.status.setText("FROZEN · reading selected source pixels locally…")
+        self.ocr.recognize(image, self.capture_id, bounds, self.model.generation)
+
+    def recognized(self, generation, rows):
+        super().recognized(generation, rows)
+        if generation == self.model.generation:
+            self.status.setText(f"FROZEN · {len(rows)} lines · Text to review")
+
+    def closeEvent(self, event):
+        if self._closed:
+            event.accept()
+            return
+        if hasattr(self, "action"):
+            self.action.invalidate()
+        super().closeEvent(event)
+        self.ocr.retire()
+        self.closing.emit()
+
+
+class FloatingPortalLens(QWidget):
+    """Compact control that owns both the portal request and frozen review."""
+    closed = Signal()
+
+    def __init__(self, operation_factory=None, *, backend="portal"):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setWindowTitle("Lens · frozen screenshot control")
+        self.setObjectName("frozenCaptureControl")
+        # A custom top-level QWidget must paint its own background. Otherwise
+        # light desktop palettes can leave the inherited white text unreadable.
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(STYLE + """
+            QWidget#frozenCaptureControl {background:#17222f;border:1px solid #62798f;}
+            QLabel#capturePrivacyWarning {background:#fff3dc;color:#57390a;
+                border:1px solid #e8c483;border-radius:8px;padding:10px;}
+            QLabel#captureStatus {background:#17222f;color:#f2f5fa;padding:4px;}
+        """)
+        self._closed = False
+        self._retiring = False
+        self.target = self.lens = None
+        if backend not in ('portal', 'x11', 'choose'):
+            raise ValueError('Choose portal, x11 or choose explicitly')
+        self.backend = backend
+        factory = (lambda result: X11ScreenshotOperation(result)) if backend == 'x11' else (lambda result: PortalScreenshotOperation(result, parent=self))
+        self.session = CaptureSession(operation_factory or factory, self.capture_changed,
+                                      x11_capability() if backend == 'x11' else
+                                      CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Lens does not capture.') if backend == 'choose' else None)
+        layout = QVBoxLayout(self)
+        bar = QHBoxLayout()
+        handle = DragHandle("⠿ Lens · frozen screenshot")
+        handle.setAccessibleName("Move screenshot control")
+        bar.addWidget(handle)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        bar.addWidget(close)
+        layout.addLayout(bar)
+        warning = self.privacy_warning = QLabel("Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.")
+        if backend == 'x11':
+            warning.setText("X11: captures the FULL desktop, including all visible private content, without a system picker.\nOne frozen image only. Nothing captures until you click Capture full X11 desktop.")
+        warning.setObjectName("capturePrivacyWarning")
+        warning.setAccessibleName("Screenshot privacy warning")
+        warning.setWordWrap(True)
+        layout.addWidget(warning)
+        self.backend_choice = QComboBox()
+        self.backend_choice.setAccessibleName("Explicit screenshot capture method")
+        self.backend_choice.addItem("Choose capture method…", "choose")
+        self.backend_choice.addItem("Desktop portal (system-managed screenshot)", "portal")
+        self.backend_choice.addItem("Full X11 desktop (no system picker)", "x11")
+        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2}[backend])
+        layout.addWidget(self.backend_choice)
+        self.capture_button = QPushButton("Capture full X11 desktop" if backend == 'x11' else "Request screenshot…")
+        self.capture_button.clicked.connect(self.request_capture)
+        self.capture_button.setEnabled(self.session.capability.implemented)
+        layout.addWidget(self.capture_button)
+        self.cancel_button = QPushButton("Cancel screenshot request")
+        self.cancel_button.clicked.connect(lambda: self.session.cancel())
+        self.cancel_button.setEnabled(False)
+        layout.addWidget(self.cancel_button)
+        self.status = QLabel(self.session.capability.detail)
+        self.status.setObjectName("captureStatus")
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.status)
+        self.resize(410, 210)
+        self.backend_choice.currentIndexChanged.connect(self.choose_backend)
+
+    def choose_backend(self, index):
+        backend = self.backend_choice.itemData(index)
+        if backend == self.backend:
+            return
+        self.retire_review()
+        self.session.close()
+        self.backend = backend
+        factory = (lambda result: X11ScreenshotOperation(result)) if backend == 'x11' else (lambda result: PortalScreenshotOperation(result, parent=self))
+        self.session = CaptureSession(factory, self.capture_changed,
+                                      x11_capability() if backend == 'x11' else
+                                      CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Lens does not capture.') if backend == 'choose' else None)
+        self.capture_button.setText('Capture full X11 desktop' if backend == 'x11' else 'Request screenshot…')
+        self.capture_button.setEnabled(self.session.capability.implemented)
+        self.cancel_button.setEnabled(False)
+        self.privacy_warning.setText(
+            'X11: captures the FULL desktop, including all visible private content, without a system picker.\nOne frozen image only. Nothing captures until you click Capture full X11 desktop.'
+            if backend == 'x11' else
+            'Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.')
+        self.status.setText(self.session.capability.detail)
+
+    def request_capture(self):
+        if self._closed or self.session.state == "pending":
+            return
+        self.retire_review()
+        if self.backend == 'x11' and self.session.capability.implemented:
+            self.hide()
+        self.session.request(user_initiated=True)
+
+    def retire_review(self):
+        self._retiring = True
+        lens, target = self.lens, self.target
+        self.lens = self.target = None
+        try:
+            if lens is not None:
+                lens.close()
+                lens.deleteLater()
+            if target is not None:
+                target.close()
+                target.deleteLater()
+        finally:
+            self._retiring = False
+
+    def review_closed(self):
+        if not self._retiring and not self._closed:
+            self.session.cancel()
+
+    def capture_changed(self, state):
+        if self._closed:
+            return
+        self.retire_review()
+        if self.backend == 'x11' and state != 'pending':
+            self.show()
+        pending = state == "pending"
+        self.capture_button.setEnabled(not pending and self.session.capability.implemented)
+        self.cancel_button.setEnabled(pending)
+        self.backend_choice.setEnabled(not pending)
+        self.status.setText(self.session.message)
+        if state != "ready":
+            return
+        try:
+            frame = self.session.frame
+            target = self.target = FrozenImageTarget(frame.image)
+            target.closing.connect(self.review_closed)
+            target.show()
+            lens = self.lens = FrozenLens(target, frame.request_id, backend=self.backend)
+            lens.closing.connect(self.review_closed)
+            rect = target.image_rect().intersected(target.viewport_rect())
+            width = min(650, max(150, int(rect.width())))
+            height = min(235, max(125, int(rect.height()) + 83))
+            lens.resize(width, height)
+            lens.move(target.mapToGlobal(QPoint(math.ceil(rect.x()) - 7, math.ceil(rect.y()) - 48)))
+            lens.show()
+            self.status.setText("Frozen image ready. Drag Lens over its review window; Read performs local OCR.")
+        except (RuntimeError, ValueError) as error:
+            self.retire_review()
+            self.session.cancel()
+            self.status.setText("Frozen review unavailable: " + str(error))
+
+    def closeEvent(self, event):
+        if self._closed:
+            event.accept()
+            return
+        self._closed = True
+        self.session.close()
+        self.retire_review()
+        super().closeEvent(event)
+        self.closed.emit()
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ['--x11']):
+        raise SystemExit('Usage: floating_portal_lens.py [--x11]')
+    app = QApplication([sys.argv[0]])
+    app.setQuitOnLastWindowClosed(False)
+    control = FloatingPortalLens(backend='x11' if args else 'portal')
+    control.closed.connect(app.quit)
+    control.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

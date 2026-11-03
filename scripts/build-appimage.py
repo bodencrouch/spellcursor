@@ -55,6 +55,7 @@ def main():
         "--add-binary", "/usr/bin/tesseract:.",
         "--add-data", f"{TESSDATA}:tessdata",
         "--add-data", f"{ROOT / 'src/lens/assets'}:lens/assets",
+        "--add-data", f"{ROOT / 'src/lens_extensions/bundled'}:lens_extensions/bundled",
         "--add-data", f"{ROOT / 'src/lens_extensions/selected_text.py'}:lens_extensions",
         "--distpath", str(DIST), "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD), "packaging/lens-entry.py", env=env)

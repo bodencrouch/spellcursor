@@ -80,4 +80,16 @@ Run `scripts/run-frozen-lens` for a compact Lens control that explicitly request
 one screenshot, then places the draggable/resizable Lens over an owned frozen
 review window. No capture starts on launch and nothing is continuously monitored.
 See [the frozen overlay guide](docs/FROZEN_OVERLAY.md) for scope, source launch,
-privacy boundaries and validation limits. The regular `lens` app is unchanged.
+privacy boundaries and validation limits. This started as a separate source
+prototype; the bundled integration below now exposes it through the regular app.
+
+
+## Bundled accessibility Lens
+
+Normal startup now includes **Open accessibility Lens** in the wand/tray menu.
+It is a shipped declarative extension using the public SDK and a host-owned UI
+operation. Opening it does not take a screenshot: choose a capture method, then
+use its explicit capture button. Existing Discord observation behavior remains
+unchanged. The overlay implementation and manifest are included in source/wheel
+installs, with no examples-directory dependency. See
+[the bundled accessibility guide](docs/BUNDLED_ACCESSIBILITY.md).

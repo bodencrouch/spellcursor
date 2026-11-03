@@ -20,9 +20,11 @@ testpaths = ["tests"]
 
 [project.scripts]
 lens = "lens.app:main"
+lens-accessibility = "lens.frozen_overlay:main"
 
 [tool.setuptools.package-data]
 lens = ["assets/*.json"]
+lens_extensions = ["bundled/extensions/*/manifest.json"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,11 +1,13 @@
 # Floating Lens on frozen screenshots
 
-This source-launchable prototype connects the reviewed floating Lens UI and
+This bundled accessibility tool connects the reviewed floating Lens UI and
 its drag/corner-resize gestures to the explicit Screenshot portal seam. It is
 one integrated user-facing flow, not continuous desktop magnification:
 
-1. Run `scripts/run-frozen-lens`. The compact floating control opens; **nothing
-   captures on launch**.
+1. In normal Lens startup, choose **Open accessibility Lens** from the wand/tray
+   menu. Choose the capture method in the compact control. **No screenshot is
+   taken by opening the action or choosing a method.** Standalone launch remains
+   available through `scripts/run-frozen-lens` or `lens-accessibility`.
 2. Click **Request screenshot…** only when you intend to capture. The warning
    remains visible: portal output may include the whole desktop and private
    content. Permission/customization is controlled by the desktop portal.
@@ -56,11 +58,12 @@ Equivalent launch:
 PYTHONPATH=src:examples python examples/floating_portal_lens.py
 ```
 
-This is a source prototype entry path, **not** a replacement for `lens`, the
-Discord accessibility workspace, nor a packaged AppImage feature. Windows and
-macOS capture remain unavailable. This patch does not integrate the separate
-frozen-worker packaging change. Source/wheel POSIX selected-text execution
-retains its existing availability gates.
+The same implementation is packaged in `lens` and available through the bundled
+**Open accessibility Lens** action. It does not replace the Discord accessibility
+workspace. Source/wheel inclusion is verified; a real AppImage build remains
+unverified. Windows and
+macOS capture remain unavailable. Existing frozen-worker and AT-SPI packaging
+are preserved. Selected-text execution retains its existing availability gates.
 
 ## Explicit X11 mode when a portal is unavailable
 

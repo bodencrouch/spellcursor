@@ -31,3 +31,34 @@ def load_bundled_message_adapters() -> dict[str, MessageAdapter]:
 
 
 DEFAULT_ADAPTER = load_bundled_message_adapters()[DEFAULT_MESSAGE_ADAPTER]
+
+
+def load_action_catalog(user_data_dir, *, app_id=None, platform=None):
+    """Merge shipped JSON actions through the public discovery contract.
+
+    Shipped package/action identities and host actions cannot be replaced by a
+    user package, including an ancestor package with overlapping action IDs.
+    This opens no UI, imports no package code and grants no screen access.
+    """
+    from pathlib import Path
+    import lens_extensions
+    from .extensions import BUILTIN_ACTION_IDS, ExtensionCatalog, ExtensionDiagnostic, discover_extensions
+    shipped = discover_extensions(Path(lens_extensions.__file__).parent / 'bundled',
+                                  app_id=app_id, platform=platform)
+    installed = discover_extensions(user_data_dir, app_id=app_id, platform=platform)
+    reserved = {'lens.accessibility'} | {package.id for package in shipped.packages}
+    action_ids = set(BUILTIN_ACTION_IDS) | {'lens.accessibility.open-tools'}
+    action_ids.update(action.id for package in shipped.packages for action in package.actions)
+    diagnostics = list(shipped.diagnostics + installed.diagnostics)
+    packages = list(shipped.packages)
+    for package in installed.packages:
+        if package.id in reserved:
+            diagnostics.append(ExtensionDiagnostic(package.directory,
+                'Package identity is reserved for a bundled extension', package.id))
+        elif action_ids.intersection(action.id for action in package.actions):
+            diagnostics.append(ExtensionDiagnostic(package.directory,
+                'Action identity collides with a built-in, bundled or earlier extension action', package.id))
+        else:
+            packages.append(package)
+            action_ids.update(action.id for action in package.actions)
+    return ExtensionCatalog(tuple(packages), tuple(diagnostics), app_id, installed.platform)

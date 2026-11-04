@@ -16,12 +16,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber dbus-x11 python3-gi python3-dbus gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-good libegl1 libxcb-cursor0 meson ninja-build pkg-config libpipewire-0.3-dev libwayland-dev wayland-protocols libinih-dev libgbm-dev libdrm-dev libsystemd-dev
-          # 0.7 requires a DMA-BUF format even on a SHM-only software renderer.
-          # Build the upstream 0.8.1 release, which supports the headless path.
-          git clone --depth 1 --branch v0.8.1 https://github.com/emersion/xdg-desktop-portal-wlr.git "$RUNNER_TEMP/portal-wlr-source"
-          git -C "$RUNNER_TEMP/portal-wlr-source" checkout --detach v0.8.1
-          # Upstream 0.8.1 omits unistd.h for close(); keep compiler checks enabled.
-          CFLAGS="-include unistd.h" meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
+          # The fixture uses the standard SHM-only screencopy v2 protocol.
+          # Cap this disposable backend's negotiation at v2: v3 requires DMA-BUF,
+          # which the hosted pixman renderer cannot provide. No production patch.
+          git clone --depth 1 --branch v0.7.1 https://github.com/emersion/xdg-desktop-portal-wlr.git "$RUNNER_TEMP/portal-wlr-source"
+          git -C "$RUNNER_TEMP/portal-wlr-source" checkout --detach v0.7.1
+          sed -i 's/^#define SC_MANAGER_VERSION 3$/#define SC_MANAGER_VERSION 2/' "$RUNNER_TEMP/portal-wlr-source/include/wlr_screencast.h"
+          grep -qx '#define SC_MANAGER_VERSION 2' "$RUNNER_TEMP/portal-wlr-source/include/wlr_screencast.h"
+          meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
           ninja -C "$RUNNER_TEMP/portal-wlr-build"
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6]'
@@ -65,6 +67,7 @@ jobs:
           session = pipeline = remote_fd = None
           result = {"pipeline": "real Sway ScreenCast / PipeWire fixture",
                     "lens_screenshot_capture": False, "kde_verified": False,
+                    "fixture_backend": "upstream 0.7.1 with screencopy v2 negotiation cap",
                     "content": "disposable synthetic scene only"}
           try:
               session = request(portal.CreateSession, opts(handle_token="create",
@@ -201,6 +204,7 @@ jobs:
         if: always()
         run: |
           echo "Isolated Sway ScreenCast fixture uses documented chooser_type=none on HEADLESS-1 only. Actual results are in JSON artifacts." >> "$GITHUB_STEP_SUMMARY"
+          echo "The disposable backend negotiates SHM-only screencopy v2; DMA-BUF is not tested." >> "$GITHUB_STEP_SUMMARY"
           echo "Lens only exercises existing local-image decoding and frozen review. This does not verify Lens KDE Screenshot, enable production Wayland streaming, or access user content." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()

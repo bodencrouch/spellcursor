@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from qtpy.QtCore import Qt, QPoint, QRect, QRectF, QTimer, Signal
 from qtpy.QtGui import QImage, QImageReader, QPainter, QColor
-from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox, QFileDialog
+from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox, QFileDialog, QInputDialog, QSizePolicy
 from spellcursor.model import PixelRect
 from spellcursor.screen_capture import CaptureSession, PortalScreenshotOperation, X11ScreenshotOperation, x11_capability, CaptureCapability
 from spellcursor.selected_text_action import SelectedTextAction
@@ -258,6 +258,21 @@ class FrozenSpellcursor(FloatingSpellcursor):
         self.closing.emit()
 
 
+class _WrappedNoticeLabel(QLabel):
+    """Reserve the full styled, wrapped text height at the actual width."""
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        if self.wordWrap() and self.width() > 0:
+            size.setHeight(max(size.height(), self.heightForWidth(self.width())))
+        return size
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()
+
+
 class FloatingPortalSpellcursor(QWidget):
     """Compact control that owns both the portal request and frozen review."""
     closed = Signal()
@@ -281,12 +296,14 @@ class FloatingPortalSpellcursor(QWidget):
         self.live_window = None
         self._opening_image = False
         self._local_image_serial = 0
-        if backend not in ('portal', 'x11', 'choose', 'live-x11', 'live-window-x11'):
-            raise ValueError('Choose portal, x11, live-x11, live-window-x11 or choose explicitly')
+        self._native_screen = None
+        if backend not in ('portal', 'x11', 'choose', 'live-x11', 'live-window-x11', 'native-screen'):
+            raise ValueError('Choose an explicit supported capture mode')
         self.backend = backend
         factory = self.snapshot_operation
         self.session = CaptureSession(operation_factory or factory, self.capture_changed,
                                       CaptureCapability(backend, x11_capability().implemented, 'named-window-region' if backend == 'live-window-x11' else 'screen-region', 'Open a stopped viewer. Single-screen X11 at 100% scale; named-window mode also requires XComposite and python-xlib. Start requires separate confirmation.') if backend in ('live-x11', 'live-window-x11') else
+                                      self.native_capability() if backend == 'native-screen' else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Spellcursor does not capture.') if backend == 'choose' else None)
         layout = QVBoxLayout(self)
@@ -298,12 +315,14 @@ class FloatingPortalSpellcursor(QWidget):
         close.clicked.connect(self.close)
         bar.addWidget(close)
         layout.addLayout(bar)
-        warning = self.privacy_warning = QLabel("Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.")
+        warning = self.privacy_warning = _WrappedNoticeLabel("Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.")
         if backend == 'x11':
             warning.setText("X11: captures the FULL desktop, including all visible private content, without a system picker.\nOne frozen image only. Nothing captures until you click Capture full X11 desktop.")
         warning.setObjectName("capturePrivacyWarning")
         warning.setAccessibleName("Screenshot privacy warning")
         warning.setWordWrap(True)
+        # Consent must not shrink to a single clipped line in a compact window.
+        warning.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         layout.addWidget(warning)
         self.backend_choice = QComboBox()
         self.backend_choice.setAccessibleName("Accessibility mode and capture method")
@@ -312,7 +331,8 @@ class FloatingPortalSpellcursor(QWidget):
         self.backend_choice.addItem("Full X11 desktop (no system picker)", "x11")
         self.backend_choice.addItem("Live X11 region magnifier (confirmation required)", "live-x11")
         self.backend_choice.addItem("Live X11 named-window spellcursor (includes covered content)", "live-window-x11")
-        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2, 'live-x11': 3, 'live-window-x11': 4}[backend])
+        self.backend_choice.addItem("Native screen snapshot (Qt6; temporary stream)", "native-screen")
+        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2, 'live-x11': 3, 'live-window-x11': 4, 'native-screen': 5}[backend])
         layout.addWidget(self.backend_choice)
         self.capture_button = QPushButton("Capture full X11 desktop" if backend == 'x11' else "Request screenshot…")
         self.capture_button.clicked.connect(self.request_capture)
@@ -325,10 +345,11 @@ class FloatingPortalSpellcursor(QWidget):
         self.cancel_button.clicked.connect(lambda: self.session.cancel())
         self.cancel_button.setEnabled(False)
         layout.addWidget(self.cancel_button)
-        self.status = QLabel(self.session.capability.detail)
+        self.status = _WrappedNoticeLabel(self.session.capability.detail)
         self.status.setObjectName("captureStatus")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
+        self.status.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         layout.addWidget(self.status)
         self.resize(410, 210)
         self.backend_choice.currentIndexChanged.connect(self.choose_backend)
@@ -338,7 +359,22 @@ class FloatingPortalSpellcursor(QWidget):
         if backend == 'live-window-x11':
             self.privacy_warning.setText('WINDOW mode reads a chosen application window, including covered content. Select a window and area, then Start with fresh confirmation. No capture on opening.')
 
+        if backend == 'native-screen':
+            self.native_warning()
+
+    @staticmethod
+    def native_capability():
+        from .native_screen_capture import native_screen_capability
+        return native_screen_capability()
+
+    def native_warning(self):
+        self.capture_button.setText('Capture one native screen frame…')
+        self.privacy_warning.setText('NATIVE snapshot temporarily opens a screen stream and stops after one frame. The selected source may include private content and Spellcursor itself. System permission may be required. No saving, upload or live overlay.')
+
     def snapshot_operation(self, result):
+        if self.backend == 'native-screen':
+            from .native_screen_capture import NativeScreenScreenshotOperation
+            return NativeScreenScreenshotOperation(result, screen=self._native_screen, parent=self)
         if self.backend == 'x11':
             return X11ScreenshotOperation(result)
         if self.backend == 'portal':
@@ -404,6 +440,7 @@ class FloatingPortalSpellcursor(QWidget):
         factory = self.snapshot_operation
         self.session = CaptureSession(factory, self.capture_changed,
                                       CaptureCapability(backend, x11_capability().implemented, 'named-window-region' if backend == 'live-window-x11' else 'screen-region', 'Open a stopped viewer. Single-screen X11 at 100% scale; named-window mode also requires XComposite and python-xlib. Start requires separate confirmation.') if backend in ('live-x11', 'live-window-x11') else
+                                      self.native_capability() if backend == 'native-screen' else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Spellcursor does not capture.') if backend == 'choose' else None)
         self.capture_button.setText('Open live magnifier…' if backend in ('live-x11', 'live-window-x11') else 'Capture full X11 desktop' if backend == 'x11' else 'Request screenshot…')
@@ -417,6 +454,9 @@ class FloatingPortalSpellcursor(QWidget):
             'Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.')
         if backend == 'live-window-x11':
             self.privacy_warning.setText('WINDOW mode reads a specifically chosen application window, including content covered by Spellcursor or other windows. Choose a window and area, then Start with fresh confirmation. No capture on opening.')
+        if backend == 'native-screen':
+            self.native_warning()
+        self._native_screen = None
         self.status.setText(self.session.capability.detail)
 
     def open_live(self):
@@ -440,6 +480,25 @@ class FloatingPortalSpellcursor(QWidget):
         if self.backend in ('live-x11', 'live-window-x11'):
             self.open_live()
             return
+        if self.backend == 'native-screen':
+            from .native_screen_capture import native_uses_portal_picker
+            self._native_screen = None
+            if not self.session.capability.implemented:
+                self.status.setText(self.session.capability.detail)
+                return
+            if not native_uses_portal_picker():
+                screens = list(QApplication.screens())
+                if not screens:
+                    self.status.setText('No screen is available for capture.')
+                    return
+                labels = [f'{i + 1}: {screen.name()} ({screen.size().width()} × {screen.size().height()})'
+                          for i, screen in enumerate(screens)]
+                label, accepted = QInputDialog.getItem(self, 'Capture one screen frame',
+                    'Choose the full screen to capture, including visible private content.\n'
+                    'Qt briefly starts a stream and stops after the first frame:', labels, 0, False)
+                if not accepted or self._closed:
+                    return
+                self._native_screen = screens[labels.index(label)]
         self.retire_review()
         if self.backend == 'x11' and self.session.capability.implemented:
             self.hide()
@@ -481,16 +540,21 @@ class FloatingPortalSpellcursor(QWidget):
         self.show_review(frame.image, frame.request_id, backend=self.backend)
 
     def show_review(self, image, request_id, *, backend):
+        self.retire_review()
         try:
             target = self.target = FrozenImageTarget(image)
             target.closing.connect(self.review_closed)
             target.show()
-            spellcursor = self.spellcursor = FrozenSpellcursor(target, request_id, backend=backend)
+            spellcursor_type = FrozenSpellcursor
+            if QApplication.platformName().lower().startswith('wayland'):
+                from .embedded_frozen_review import EmbeddedFrozenSpellcursor
+                spellcursor_type = EmbeddedFrozenSpellcursor
+            spellcursor = self.spellcursor = spellcursor_type(target, request_id, backend=backend)
             spellcursor.closing.connect(self.review_closed)
             spellcursor.place_in_view()
             self.status.setText("Frozen image ready. Drag Spellcursor over its review window; Read performs local OCR.")
             return True
-        except (RuntimeError, ValueError) as error:
+        except (ImportError, AttributeError, RuntimeError, ValueError) as error:
             self.retire_review()
             self.session.cancel()
             self.status.setText("Frozen review unavailable: " + str(error))

@@ -29,6 +29,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
           sudo apt-get install -y libkf${{ matrix.kde }}service-bin
+          if [ "${{ matrix.kde }}" = 6 ]; then
+            sudo apt-get install -y qml6-module-qt5compat-graphicaleffects
+          fi
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence

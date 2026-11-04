@@ -19,18 +19,18 @@ For source use, install Python 3.11+, QtPy and one Qt binding (`pip install -e '
 
 ## Selection and history
 
-Discord accessibility backup starts automatically on first use and resumes on later launches unless you paused it. Right-click the wand or use Lens in the KDE system tray to choose **Pause capture**; the tray tooltip reports whether backup is active. The same controls include **Select messages** to focus keyboard selection. Lens only reads rows exposed by Discord's showing conversation through the operating-system accessibility tree. Capture can continue while Discord is behind another app and while Lens has focus; hidden, minimized or unloaded rows remain unavailable. Edits are retained when observed, but messages that appear and disappear between observations, before Lens starts, or while capture is paused cannot be recovered. This is a best-effort local observation history, not a complete server-side backup.
+Discord accessibility backup starts automatically on first use and resumes on later launches unless you paused it. Right-click the wand or use Lens in the KDE system tray to turn off **Discord → Record Visible Messages**; the tray tooltip reports whether backup is active. The same controls include **Discord → Select Messages** to focus keyboard selection. Lens only reads rows exposed by Discord's showing conversation through the operating-system accessibility tree. Capture can continue while Discord is behind another app and while Lens has focus; hidden, minimized or unloaded rows remain unavailable. Edits are retained when observed, but messages that appear and disappear between observations, before Lens starts, or while capture is paused cannot be recovered. This is a best-effort local observation history, not a complete server-side backup.
 
 - Drag the wand onto a message to select it. Drag a selection's top or bottom handle to preview and extend that run. The catch tolerates small pointer movements outside a message. Pull away and drop to unwrap; Escape cancels an unfinished drag. While dragging across apps, Lens probes accessible controls under the pointer; dropping on a recognized control offers its available actions and keeps the message selection pinned.
 - Ctrl+click toggles a message; Shift+click selects a range; Ctrl+Shift adds a range. These actions apply while Lens selection mode is active.
 - Arrow keys and Home/End move selection; Ctrl+arrows move focus; Space selects; Ctrl+A selects known observed rows; Ctrl+C copies selected text.
-- Escape clears the selection and returns clicks through the overlay to Discord. Right-click a border for **Select messages**, exports, history, pause and reduced motion.
+- Escape clears the selection and returns clicks through the overlay to Discord. Right-click a border for the Discord commands. **Settings → Reduce Motion** controls animation.
 - **Magnify** enlarges captured text inside the glowing wrap; **Reading focus** dims other visible messages. Focus a selection edge and use Up/Down to resize with the keyboard.
 - **Export selected** writes TXT, escaped HTML, CSV or JSON. JSON and CSV preserve exposed message-row details alongside captured text, author and timestamp; TXT and HTML are text-only. The history window can export individual observed versions, import a Lens JSON archive or make a consistent SQLite backup.
-- **Capture a frozen snapshot** offers local OCR, crop copying, zoom and a reading focus strip when an app does not expose accessible messages. You can save reviewed OCR rows to **Notes & tags** and search or annotate them later. They remain screenshot-and-crop-scoped rows, not verified app message IDs. Choosing **Save selected + crop for Notes & tags** also retains the user-selected crop in the private local journal; full archive, Notes JSON and SQLite backup include those pixels. Crops up to 64 MiB and 100 megapixels are accepted. The crop may contain surrounding material within the selected region. Journal files are local and unencrypted.
-- **Actions and shortcuts…** lets you hide or reorder built-in and locally installed action contributions and assign Lens-window shortcuts. The first extension format is versioned JSON metadata with allowlisted Lens workflows; it does not load extension code. See [the extension guide](docs/EXTENSIONS.md) for the manifest and compatibility rules.
+- **Screen Capture → Capture Screenshot…** offers local OCR, crop copying, zoom and a reading focus strip when an app does not expose accessible messages. You can save reviewed OCR rows to **Notes & tags** and search or annotate them later. They remain screenshot-and-crop-scoped rows, not verified app message IDs. Choosing **Save selected + crop for Notes & tags** also retains the user-selected crop in the private local journal; full archive, Notes JSON and SQLite backup include those pixels. Crops up to 64 MiB and 100 megapixels are accepted. The crop may contain surrounding material within the selected region. Journal files are local and unencrypted.
+- **Settings → Actions and Shortcuts…** lets you hide or reorder commands within extension menus and assign Lens-window shortcuts. The first extension format is versioned JSON metadata with allowlisted Lens workflows; it does not load extension code. See [the extension guide](docs/EXTENSIONS.md) for the manifest and compatibility rules.
 
-Selected exports retain the version captured when you selected each message. Deselect and select again to capture its latest observed version; later edits remain independently available in Local history. Filtering history preserves hidden selected versions in exports. The explicit **JSON + private notes** option also packages notes, analysis, focus, parked thoughts, tags, the observed revisions for those selected message identities, and any older captured version used as the note's evidence basis. **JSON + notes + OCR crop** additionally includes saved screenshot crop pixels; a crop can contain nearby, unselected content. Ordinary TXT, HTML, CSV and JSON exports never include private notes or source crops.
+Selected exports retain the version captured when you selected each message. Deselect and select again to capture its latest observed version; later edits remain independently available in Local history. Filtering history preserves hidden selected versions in exports. The explicit **JSON with Private Notes…** option also packages notes, analysis, focus, parked thoughts, tags, the observed revisions for those selected message identities, and any older captured version used as the note's evidence basis. **JSON with Notes and Source Images…** additionally includes saved screenshot crop pixels; a crop can contain nearby, unselected content. Ordinary TXT, HTML, CSV and JSON exports never include private notes or source crops.
 
 Selections use exposed channel/message IDs and remain stored when rows leave the accessibility tree. When the same IDs reappear, their selection returns. Different observed text or metadata adds a version; unchanged observations do not add duplicates. An A → B → A sequence retains all three observed versions. Nothing disappearing from a viewport is treated as a deletion.
 
@@ -38,7 +38,7 @@ History lives in the user-local Qt application data directory, normally `~/.loca
 
 ## Message notes and tags
 
-Choose **Notes** beside a wrapped selection, or press **Ctrl+N** while Lens has keyboard focus. It opens the focused selected message, falling back to the first selected message. Right-click the wand or use the tray for **Notes & tags**, including messages that have scrolled away. Local history also offers **Message notes** for an individual captured version.
+Choose **Notes** beside a wrapped selection, or press **Ctrl+N** while Lens has keyboard focus. It opens the focused selected message, falling back to the first selected message. Right-click the wand or use the tray for **Discord → Notes and Tags…**, including messages that have scrolled away. Local history also offers **Message notes** for an individual captured version.
 
 Each note keeps its conversation/message identity and original captured text. Later observed edits do not silently change that evidence. Separate fields hold **Notes**, **Analysis** (your interpretation), **Current focus** (one thing to resolve), and **Parked thoughts** (private reasoning to revisit). Comma-separated tags group notes across conversations. Search includes message text, author, notes, analysis, focus and parked thoughts; the tag filter matches a whole tag.
 
@@ -86,7 +86,7 @@ prototype; the bundled integration below now exposes it through the regular app.
 
 ## Bundled accessibility Lens
 
-Normal startup now includes **Open accessibility Lens** in the wand/tray menu.
+Normal startup now includes **Screen Capture → Capture Tools…** in the wand/tray menu.
 It is a shipped declarative extension using the public SDK and a host-owned UI
 operation. Opening it does not take a screenshot: choose a capture method, then
 use its explicit capture button. Existing Discord observation behavior remains
@@ -96,7 +96,7 @@ installs, with no examples-directory dependency. See
 
 ## Live pixel lenses
 
-**Open accessibility Lens** offers a screen-region magnifier and a separate
+**Screen Capture → Capture Tools…** offers a screen-region magnifier and a separate
 **Live X11 named-window lens**. Both open stopped and require explicit per-run
 confirmation. Named-window mode can read covered content from the specifically
 selected application crop and can overlap it without recursive capture. It needs

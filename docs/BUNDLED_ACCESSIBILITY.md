@@ -1,8 +1,9 @@
 # Default-available accessibility extension
 
 Normal `lens` startup retains the Discord overlay and observation behavior.
-The wand/tray action catalog now includes **Open accessibility Lens** by default,
-first in the default ordering; saved custom ordering/hidden actions still apply.
+The bundled Screen Capture extension provides **Capture Screenshot…** and
+**Capture Tools…** in its wand/tray submenu. Saved command ordering, visibility
+and shortcuts still apply within extension menus.
 Its capture-method chooser opens without taking any screenshot. Selecting a
 method also does not capture. Only the explicit capture button does so.
 

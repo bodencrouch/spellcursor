@@ -44,3 +44,24 @@ The cross-thread cancellation signal permanently disables the transport. Only
 its serialized owner performs bus cleanup and final disconnect. No actual
 permission/session or input operation has been verified on KDE/Wayland, and no
 keyboard events were sent during implementation checks.
+
+## Target guard contract
+
+`InputSession(..., target_guard=check_target)` allows a trusted host to recheck
+its previously authorized target and focus before movement, each button/key
+press, text or activation, and during a held chord/click (every wait step).
+The callback must return exactly `True`; false, unknown, malformed or exceptional
+results stop further input. Owned key/button releases and explicit release
+recovery bypass the guard so a focus change cannot strand a modifier. Cancellation
+is checked again after the callback. No action is automatically retried.
+
+The callback must be prompt, read-only and non-reentrant. Its target identity,
+lifetime and evidence are the host's responsibility; matching only a title or
+application name is insufficient. The library does not supply an OS focus
+provider or infer identity from a screenshot. Checking focus and dispatching an
+OS event are not atomic, so a focus race can still occur. Focus-changing shortcuts
+may trigger a guarded stop after their initial effect; those effects are not
+undone. Blocking backend calls and bulk text cannot be interrupted internally.
+Omitting the optional guard preserves the existing low-level API, but is not a
+safe default for future UI-driven input. Neither a true result nor an input
+capability substitutes for action-specific permission.

@@ -2,34 +2,75 @@ name: Lens KDE Wayland runtime
 on:
   workflow_dispatch:
   push:
-    branches: [lens/wayland-actions-runtime]
-    paths: [.github/workflows/wayland-runtime.yml, src/lens/portal_dbus.py]
+    branches: [lens/wayland-screenshot-proof]
+    paths: [.github/workflows/wayland-runtime.yml, src/lens/portal_dbus.py, src/lens/capture.py, src/lens/input_status.py]
 permissions:
   contents: read
 jobs:
   portal-runtime:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            kde: 5
+            screenshot: "false"
+          - os: ubuntu-26.04
+            kde: 6
+            screenshot: "true"
+    runs-on: ${{ matrix.os }}
+    env:
+      LENS_VERIFY_SCREENSHOT: ${{ matrix.screenshot }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install hosted desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0
+          sudo apt-get install -y kwin-wayland kwin-common xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
+          sudo apt-get install -y libkf${{ matrix.kde }}service-bin
+          if [ "${{ matrix.kde }}" = 6 ]; then
+            sudo apt-get install -y qml6-module-qt5compat-graphicaleffects libegl-mesa0
+            # KWin's virtual EGL backend uses VGEM for software buffer allocation.
+            # These modules and device permissions exist only on this disposable VM.
+            if ! modinfo vgem >/dev/null 2>&1; then
+              sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            fi
+            sudo modprobe vgem
+            sudo udevadm settle
+            mkdir -p runtime-evidence
+            software_node=""
+            for node in /dev/dri/card[0-9]*; do
+              device="$(readlink -f "/sys/class/drm/$(basename "$node")/device")"
+              echo "$node $device"
+              case "$device" in */vgem|*/vgem.*) software_node="$node" ;; esac
+            done >runtime-evidence/software-drm-topology.txt
+            cat runtime-evidence/software-drm-topology.txt
+            test -n "$software_node"
+            sudo chown "$(id -u):$(id -g)" "$software_node"
+            software_device="$(readlink -f "/sys/class/drm/$(basename "$software_node")/device")"
+            for node in /dev/dri/renderD*; do
+              if [ "$(readlink -f "/sys/class/drm/$(basename "$node")/device")" = "$software_device" ]; then
+                sudo chown "$(id -u):$(id -g)" "$node"
+              fi
+            done
+            ls -l /dev/dri >runtime-evidence/software-drm.txt
+          fi
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence
-          dpkg-query -W kwin-wayland xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt
+          dpkg-query -W kwin-wayland kwin-common libdrm2 libgbm1 xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt
           .venv/bin/python -m build --wheel --outdir runtime-evidence
       - name: Probe real KDE portal on an isolated virtual Wayland display
         shell: bash
         run: |
           cat > "$RUNNER_TEMP/lens-runtime.py" <<'PY'
-          import json, sys, time
+          import json, os, sys, time
           from pathlib import Path
           from qtpy.QtWidgets import QApplication
           from lens.input_status import InputStatusDialog
           from lens.portal_dbus import DBusPortalTransport
+          from lens.linux_portal_input import PortalUnavailable
           from lens.screen_capture import PortalScreenshotOperation, platform_capability
           from qtpy.QtDBus import QDBusConnection, QDBusMessage
           app = QApplication([])
@@ -77,52 +118,260 @@ jobs:
               result["select_keyboard"] = "passed"
               transport.close(session)
               result["close_session"] = "passed"
+          except PortalUnavailable as error:
+              result["remote_desktop_unavailable"] = str(error)
+              if os.environ["LENS_VERIFY_SCREENSHOT"] != "true":
+                  raise
           finally:
               transport.disconnect()
               transport.disconnect()  # Explicit teardown remains idempotent.
               Path("runtime-evidence/result.json").write_text(json.dumps(result, indent=2))
           dialog.close()
           print(json.dumps(result, indent=2))
+
+          if os.environ["LENS_VERIFY_SCREENSHOT"] != "true":
+              raise SystemExit(0)
+          # Actual Screenshot request against disposable synthetic pixels only.
+          import os, subprocess
+          from qtpy.QtCore import Qt
+          from qtpy.QtGui import QColor, QPainter, QFont
+          from qtpy.QtWidgets import QWidget
+          from lens.capture import PortalCapture
+          class SyntheticScene(QWidget):
+              def paintEvent(self, event):
+                  painter = QPainter(self)
+                  colors = ["#d02040", "#20b060", "#3050d0", "#e0b020"]
+                  w, h = self.width(), self.height()
+                  for index, color in enumerate(colors):
+                      painter.fillRect((index % 2) * (w // 2), (index // 2) * (h // 2),
+                                       w // 2, h // 2, QColor(color))
+                  painter.setPen(QColor("white"))
+                  painter.setFont(QFont("Sans Serif", 22, QFont.Bold))
+                  painter.drawText(self.rect(), Qt.AlignTop | Qt.AlignHCenter,
+                      "\nLENS SYNTHETIC CLOUD CAPTURE\nNo user content • disposable runner")
+          scene = SyntheticScene()
+          scene.setWindowTitle("Lens synthetic capture proof")
+          scene.showFullScreen()
+          deadline = time.monotonic() + 2
+          while time.monotonic() < deadline:
+              app.processEvents()
+              time.sleep(.02)
+          scene.grab().save("runtime-evidence/synthetic-source-widget.png")
+          capture = PortalCapture(timeout_ms=60000)
+          outcome = {}
+          def received(image):
+              outcome["state"] = "image"
+              outcome["image"] = image
+          capture.image_ready.connect(received)
+          capture.failed.connect(lambda message: outcome.update(state="failed", message=message))
+          capture.cancelled.connect(lambda: outcome.update(state="cancelled"))
+          helper = subprocess.Popen(["/usr/bin/python3", os.environ["RUNNER_TEMP"] + "/lens-consent.py"],
+                                    stdout=open("runtime-evidence/consent-helper.log", "w"),
+                                    stderr=subprocess.STDOUT)
+          capture.capture()
+          deadline = time.monotonic() + 70
+          while not outcome and time.monotonic() < deadline:
+              app.processEvents()
+              time.sleep(.02)
+          try:
+              helper.wait(timeout=5)
+          except subprocess.TimeoutExpired:
+              helper.terminate()
+              helper.wait(timeout=5)
+          proof = {"result": outcome.get("state", "timeout"), "detail": outcome.get("message"),
+                   "content": "synthetic four-color runner window", "user_content": False,
+                   "input_to_user_apps": False}
+          consent_path = Path("runtime-evidence/consent-actions.json")
+          proof["consent_actions"] = json.loads(consent_path.read_text()) if consent_path.exists() else []
+          try:
+              assert outcome.get("state") == "image", proof
+              image = outcome["image"]
+              assert image.save("runtime-evidence/portal-returned-screenshot.png")
+              proof["size"] = [image.width(), image.height()]
+              assert proof["size"] == [1280, 720], proof["size"]
+              assert helper.returncode == 0, helper.returncode
+              targets = ["#d02040", "#20b060", "#3050d0", "#e0b020"]
+              counts = dict.fromkeys(targets, 0)
+              for y in range(0, image.height(), 8):
+                  for x in range(0, image.width(), 8):
+                      color = image.pixelColor(x, y).name()
+                      if color in counts:
+                          counts[color] += 1
+              proof["sampled_synthetic_color_counts"] = counts
+              assert min(counts.values()) > 100, "Returned pixels do not match synthetic scene"
+              proof["corner_colors"] = [image.pixelColor(x, y).name() for x, y in
+                  [(50, 50), (1230, 50), (50, 670), (1230, 670)]]
+              assert proof["corner_colors"] == targets, proof["corner_colors"]
+              assert [item["name"] for item in proof["consent_actions"]] == ["Take", "Save"], proof
+              proof["verified"] = True
+          finally:
+              Path("runtime-evidence/screenshot-proof.json").write_text(json.dumps(proof, indent=2))
+              print(json.dumps(proof, indent=2))
+          scene.close()
           PY
+          cat > "$RUNNER_TEMP/lens-consent.py" <<'CONSENT'
+          import json, os, time
+          from pathlib import Path
+          import pyatspi, dbus
+          session_bus = dbus.SessionBus()
+          address = dbus.Interface(session_bus.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress()
+          bus = dbus.bus.BusConnection(str(address))
+          daemon = dbus.Interface(bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"), "org.freedesktop.DBus")
+          expected_pid = int(os.environ["LENS_PORTAL_PID"])
+          actions = []
+          def walk(name, path, depth=0):
+              if depth > 14 or path == "/org/a11y/atspi/null":
+                  return
+              if int(daemon.GetConnectionUnixProcessID(name)) != expected_pid:
+                  return
+              obj = bus.get_object(name, path)
+              accessible = dbus.Interface(obj, "org.a11y.atspi.Accessible")
+              props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+              label = str(props.Get("org.a11y.atspi.Accessible", "Name"))
+              role = str(accessible.GetRoleName())
+              yield obj, accessible, label, role, name, path
+              for child_name, child_path in accessible.GetChildren():
+                  yield from walk(str(child_name), str(child_path), depth + 1)
+          deadline = time.monotonic() + 55
+          for wanted in ("Take", "Save"):
+              clicked = False
+              while time.monotonic() < deadline and not clicked:
+                  connections = []
+                  for name in daemon.ListNames():
+                      try:
+                          if str(name).startswith(":") and int(daemon.GetConnectionUnixProcessID(name)) == expected_pid:
+                              connections.append(str(name))
+                      except dbus.DBusException:
+                          pass
+                  for name in connections:
+                      try:
+                          nodes = list(walk(name, "/org/a11y/atspi/accessible/root"))
+                      except dbus.DBusException as error:
+                          print(str(error), flush=True)
+                          continue
+                      tree = [{"name": n[2], "role": n[3], "bus": n[4], "path": n[5]} for n in nodes]
+                      Path("runtime-evidence/consent-tree-" + wanted + ".json").write_text(json.dumps(tree, indent=2))
+                      for obj, accessible, label, role, bus_name, path in nodes:
+                          if label.replace("&", "") != wanted or role != "push button":
+                              continue
+                          state = accessible.GetState()
+                          def has(flag):
+                              value = int(flag)
+                              return bool(int(state[value // 32]) & (1 << (value % 32)))
+                          if not has(pyatspi.STATE_ENABLED) or not has(pyatspi.STATE_SHOWING):
+                              continue
+                          action = dbus.Interface(obj, "org.a11y.atspi.Action")
+                          for index, description in enumerate(action.GetActions()):
+                              action_name = str(description[0])
+                              if action_name.lower() not in ("press", "click"):
+                                  continue
+                              assert int(daemon.GetConnectionUnixProcessID(bus_name)) == expected_pid
+                              accepted = bool(action.DoAction(index))
+                              assert accepted, (wanted, "accessibility action rejected")
+                              actions.append({"name": wanted, "role": role, "action": action_name,
+                                  "pid": expected_pid, "bus": bus_name, "path": path, "accepted": accepted})
+                              Path("runtime-evidence/consent-actions.json").write_text(json.dumps(actions, indent=2))
+                              print(json.dumps(actions[-1]), flush=True)
+                              clicked = True
+                              break
+                          if clicked:
+                              break
+                      if clicked:
+                          break
+                  if not clicked:
+                      time.sleep(.25)
+              assert clicked, "No verified enabled portal button: " + wanted
+              if wanted == "Take":
+                  time.sleep(2)
+          CONSENT
           cat > "$RUNNER_TEMP/lens-session.sh" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           chmod 700 "$XDG_RUNTIME_DIR"
-          export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=5
+          export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=${{ matrix.kde }}
           export WAYLAND_DISPLAY=wayland-lens QT_QPA_PLATFORM=wayland
           export LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software
+          unset QT_ACCESSIBILITY
+          export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 LANG=C.UTF-8
+          mkdir -p "$HOME/Pictures"
           pids=()
           cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
           trap cleanup EXIT
-          kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 &
-          pids+=("$!")
+          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
+          # Build the normal application registry from installed desktop files.
+          # KWin uses this metadata to recognize the real portal's interfaces.
+          mkdir -p "$XDG_CONFIG_HOME/menus"
+          printf '<Menu><Name>Applications</Name><DefaultAppDirs/><DefaultDirectoryDirs/><Include><All/></Include></Menu>\n' > "$XDG_CONFIG_HOME/menus/applications.menu"
+          kbuildsycoca"$KDE_SESSION_VERSION" --noincremental >runtime-evidence/application-registry.log 2>&1
+          mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
+          printf '[preferred]\ndefault=kde\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>"
+          export AT_SPI_BUS_ADDRESS="$(/usr/bin/python3 -c 'import dbus; b=dbus.SessionBus(); print(dbus.Interface(b.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress())')"
+          gdbus call --address "$AT_SPI_BUS_ADDRESS" --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/accessible/root --method org.a11y.atspi.Accessible.GetChildren >runtime-evidence/registry-ready.txt
+          # KWin's Qt services can auto-activate the portals. Publish their full
+          # environment first, and let D-Bus be their sole process owner.
+          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME QT_QPA_PLATFORM KDE_SESSION_VERSION AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON
+          pipewire >runtime-evidence/pipewire.log 2>&1 & pids+=("$!")
+          wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
+          if [ "$KDE_SESSION_VERSION" = 6 ]; then
+            export QT_PLUGIN_PATH="$(dpkg -L kwin-common | sed -n 's@/kwin/plugins/screenshot.so$@@p' | head -1)"
+            test -n "$QT_PLUGIN_PATH"
+            test -f "$QT_PLUGIN_PATH/kwin/plugins/screenshot.so"
+            echo "$QT_PLUGIN_PATH" >runtime-evidence/kwin-plugin-path.txt
+            dbus-update-activation-environment QT_PLUGIN_PATH
+          fi
+          # Current libdrm discovers faux VGEM devices normally. Avoid the
+          # legacy KWin CI fallback that hardcodes a different runner's card1.
+          if [ "$KDE_SESSION_VERSION" = 6 ]; then unset CI; fi
+          # Avoid Qt's automatic portal discovery before KWin's socket exists;
+          # Lens still uses the real Screenshot portal and normal consent UI.
+          QT_NO_XDG_DESKTOP_PORTAL=1 KWIN_COMPOSE=O2 QT_DEBUG_PLUGINS=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
           for i in $(seq 1 100); do
             test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
             sleep .2
           done
           test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR QT_QPA_PLATFORM KDE_SESSION_VERSION
-          pipewire >runtime-evidence/pipewire.log 2>&1 & pids+=("$!")
-          wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
-          backend="$(dpkg -L xdg-desktop-portal-kde | grep '/xdg-desktop-portal-kde$' | head -1)"
-          frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
-          "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
-          "$frontend" --verbose >runtime-evidence/portal.log 2>&1 & pids+=("$!")
-          gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
+          gdbus wait --session --timeout 30 org.kde.KWin
+          if [ "$KDE_SESSION_VERSION" = 6 ]; then
+          gdbus introspect --session --dest org.kde.KWin --object-path /Plugins >runtime-evidence/kwin-plugins-before.txt
+          # Explicitly load the installed services through KWin's normal plugin API.
+          # This changes no interface permission or portal consent policy.
+          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.LoadPlugin screenshot >runtime-evidence/load-screenshot.txt
+          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.LoadPlugin screencast >runtime-evidence/load-screencast.txt
+          gdbus introspect --session --dest org.kde.KWin --object-path /Plugins >runtime-evidence/kwin-plugins-after.txt
+          gdbus wait --session --timeout 30 org.kde.KWin.ScreenShot2
+          fi
+          gdbus wait --session --activate --timeout 30 org.freedesktop.impl.portal.desktop.kde
+          gdbus wait --session --activate --timeout 30 org.freedesktop.portal.Desktop
+          # Owning the bus name precedes publishing the portal interfaces.
+          ready=0
+          for i in $(seq 1 100); do
+            if gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.RemoteDesktop AvailableDeviceTypes >runtime-evidence/portal-ready.txt 2>&1 && gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.Screenshot version >runtime-evidence/screenshot-ready.txt 2>&1; then
+              ready=1
+              break
+            fi
+            sleep .2
+          done
+          test "$ready" = 1
+          gdbus wait --session --timeout 30 org.freedesktop.impl.portal.desktop.kde
+          portal_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetConnectionUnixProcessID org.freedesktop.impl.portal.desktop.kde)"
+          export LENS_PORTAL_PID="$(echo "$portal_pid" | grep -oE '[0-9]+' | tail -1)"
+          echo "$LENS_PORTAL_PID" > runtime-evidence/portal-pid.txt
           gdbus introspect --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop >runtime-evidence/portal-interfaces.txt
-          .venv/bin/python "$RUNNER_TEMP/lens-runtime.py"
+          env -u QT_PLUGIN_PATH .venv/bin/python "$RUNNER_TEMP/lens-runtime.py"
           SH
-          dbus-run-session -- bash "$RUNNER_TEMP/lens-session.sh"
+          dbus-run-session -- bash "$RUNNER_TEMP/lens-session.sh" 2>&1 | tee runtime-evidence/session.log
       - name: Explain evidence boundaries
         if: always()
         run: |
           echo "This is a hosted virtual KWin session, not an interactive user desktop." >> "$GITHUB_STEP_SUMMARY"
-          echo "The probe builds the wheel, opens Lens readiness UI, reads real portal properties, and exercises CreateSession, keyboard SelectDevices, and Close." >> "$GITHUB_STEP_SUMMARY"
-          echo "It does not call Start or Notify, approve a consent dialog, capture screen pixels, or prove keyboard/pointer delivery. No routine suite or new test file is added." >> "$GITHUB_STEP_SUMMARY"
+          echo "Both jobs build the wheel and inspect readiness. KDE 5 requires CreateSession, keyboard SelectDevices, and Close. KDE 6 records RemoteDesktop availability separately and requires real Screenshot pixels and Take/Save consent." >> "$GITHUB_STEP_SUMMARY"
+          echo "The Screenshot probe attempts KDE Take/Save consent via the real portal accessibility controls, captures only a disposable synthetic runner scene, and checks returned pixels; consult screenshot-proof.json for the actual outcome. It does not call RemoteDesktop Start/Notify or send input into user content. No routine suite or new test file is added." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: lens-wayland-runtime-evidence
+          name: lens-wayland-runtime-evidence-kde-${{ matrix.kde }}
           path: runtime-evidence/
           retention-days: 7

@@ -136,6 +136,10 @@ class DesktopSpellcursor(WrapCanvas):
         self._generic_target = None
         self._generic_key = None
         self.scope = ''
+        self._export_in_progress = False
+        self._export_close_revision = 0
+        self._export_destroyed = False
+        self.destroyed.connect(lambda: setattr(self, '_export_destroyed', True))
         self.running = False
         self._capture_session_id = ''
         self._coverage_warning = ''
@@ -990,6 +994,10 @@ class DesktopSpellcursor(WrapCanvas):
             self.status(f'Could not copy selection: {error}')
 
     def save_selection(self, format):
+        if self._export_in_progress or self._export_destroyed:
+            return
+        self._export_in_progress = True
+        scope, close_revision = self.scope, self._export_close_revision
         try:
             records = self.selected_records()
             if not records:
@@ -1006,14 +1014,32 @@ class DesktopSpellcursor(WrapCanvas):
                 data = export_records(records, format)
                 file_format = format
                 title = 'Export selected messages'
-            path, _ = QFileDialog.getSaveFileName(None, title,
+            path, _ = QFileDialog.getSaveFileName(self, title,
                                                  'spellcursor-selection.'+file_format,
                                                  file_format.upper()+' (*.'+file_format+')')
+            if self._export_destroyed or close_revision != self._export_close_revision:
+                return
             if path:
+                # The native picker runs a nested event loop. Capture, notes,
+                # selection and history deletion can change while it is open.
+                # Never silently write the old private payload after that change.
+                current = self.selected_records() if self.scope == scope else None
+                if current != records:
+                    self.status('Selection changed. Review the messages and export again.')
+                    return
+                if format in ('json-notes', 'json-notes-crop'):
+                    current_data = self.journal.export_selection(current, include_annotations=True,
+                        include_capture_evidence=format == 'json-notes-crop')
+                    if current_data != data:
+                        self.status('Notes, message history or capture evidence changed. Review and export again.')
+                        return
                 save_text(path, data, protected_path=self.journal.path)
                 self.status(f'{len(records)} selected messages exported.')
         except Exception as error:
-            self.status(f'Could not export selection: {error}')
+            if not self._export_destroyed and close_revision == self._export_close_revision:
+                self.status(f'Could not export selection: {error}')
+        finally:
+            self._export_in_progress = False
 
     def show_message_notes(self, basis=None):
         if self.note_editor is not None and self.note_editor.isVisible():
@@ -1382,6 +1408,8 @@ class DesktopSpellcursor(WrapCanvas):
             event.accept()
 
     def closeEvent(self, event):
+        # Even a deferred close invalidates an outstanding export request.
+        self._export_close_revision += 1
         input_dialog = getattr(self, '_input_permission_dialog', None)
         if input_dialog is not None:
             busy = input_dialog.busy()

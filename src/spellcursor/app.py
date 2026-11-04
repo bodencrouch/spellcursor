@@ -9,7 +9,7 @@ from qtpy.QtGui import QFont, QImage, QPainter, QPixmap
 from qtpy.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QScrollArea,
     QSpinBox, QSplitter, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget)
-from .capture import PortalCapture
+from .screen_capture import CaptureSession, PortalScreenshotOperation
 from .model import SpellcursorModel, PixelRect, RecognizedRow
 from .ocr import TesseractOcr
 from .notes import NotesWindow
@@ -210,16 +210,17 @@ class SpellcursorController(QWidget):
         self.journal = journal
         self._owns_journal = owns_journal
         self.model = SpellcursorModel()
-        self.capture = capture or PortalCapture(parent=self)
+        self.capture = capture  # Optional signal-based backend supplied by an embedder.
         self.ocr = ocr or TesseractOcr(parent=self)
         self.capture_id = ""
         self.pinned = None
         self._hidden = []
-        self._capturing = False
         self._updating = False
         self._row_anchor = 0
-        self.capture_timer = QTimer(self, singleShot=True, interval=180)
-        self.capture_timer.timeout.connect(self._request_capture)
+        self.capture_session = CaptureSession(
+            lambda result: PortalScreenshotOperation(
+                result, parent=self, delay_ms=180, capture=self.capture),
+            self._capture_changed)
         self.setWindowTitle("Spellcursor")
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
         layout = QVBoxLayout(self)
@@ -240,9 +241,6 @@ class SpellcursorController(QWidget):
         self.review = ReviewWindow(self)
         self.notes_window = NotesWindow(journal) if journal is not None else None
         self.review.canvas.crop_changed.connect(self.crop_changed)
-        self.capture.image_ready.connect(self._image_ready)
-        self.capture.cancelled.connect(lambda: self._capture_finished("Capture cancelled"))
-        self.capture.failed.connect(self._capture_finished)
         self.ocr.recognized.connect(self.recognized)
         self.ocr.failed.connect(self.ocr_failed)
         self.review.recognize.setEnabled(False)
@@ -265,40 +263,34 @@ class SpellcursorController(QWidget):
         self.review.show()
         self.review.raise_()
 
-    def capture_screen(self):
-        self.review.selected_text_action.invalidate()
-        if self._capturing:
-            return
-        self._capturing = True
-        self.model.begin_recognition()
-        self.ocr.cancel()
-        self._hidden = [window for window in (self, self.review, self.pinned) if window and window.isVisible()]
-        for window in self._hidden:
-            window.hide()
-        self.capture_timer.start()
+    @property
+    def _capturing(self):
+        return self.capture_session.state == "pending"
 
-    def _request_capture(self):
-        if self._capturing:
-            self.capture.capture()
+    def capture_screen(self):
+        # Only the explicit command grants a request; construction never captures.
+        self.capture_session.request(user_initiated=True)
+
+    def _capture_changed(self, state):
+        if state == "pending":
+            self.review.selected_text_action.invalidate()
+            self.model.begin_recognition()
+            self.ocr.cancel()
+            self._hidden = [window for window in (self, self.review, self.pinned)
+                            if window and window.isVisible()]
+            for window in self._hidden:
+                window.hide()
+            return
+        self._restore()
+        if state == "ready":
+            self.set_snapshot(self.capture_session.frame.image)
+        else:
+            self.status(self.capture_session.message)
 
     def _restore(self):
-        self._capturing = False
-        self.capture_timer.stop()
-        for window in self._hidden:
+        hidden, self._hidden = self._hidden, []
+        for window in hidden:
             window.show()
-        self._hidden.clear()
-
-    def _capture_finished(self, message):
-        if not self._capturing:
-            return
-        self._restore()
-        self.status(message)
-
-    def _image_ready(self, image):
-        if not self._capturing:
-            return
-        self._restore()
-        self.set_snapshot(image)
 
     def set_snapshot(self, image):
         """Image delivery boundary, also used by synthetic fixture tests."""
@@ -541,9 +533,7 @@ class SpellcursorController(QWidget):
 
     def clear(self):
         self.review.selected_text_action.invalidate()
-        self.capture_timer.stop()
-        self._restore()
-        self.capture.cancel()
+        self.capture_session.cancel()
         self.ocr.cancel()
         self.model.clear()
         self.capture_id = ""
@@ -559,6 +549,9 @@ class SpellcursorController(QWidget):
             event.ignore()
             return
         self.clear()
+        # Embedded snapshot windows are cached and may be shown again.
+        if self.standalone:
+            self.capture_session.close()
         self.review.close()
         event.accept()
         if self._owns_journal and self.journal is not None:

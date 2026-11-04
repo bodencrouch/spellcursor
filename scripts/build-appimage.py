@@ -27,6 +27,35 @@ def run(*args, env=None):
     subprocess.run(args, cwd=ROOT, env=env, check=True)
 
 
+def build_icon(env):
+    # appimagetool needs a raster icon for .DirIcon, even with spellcursor.svg present.
+    # Render with the build interpreter; do not change the packaged Qt platform.
+    run(str(PYTHON), "-c", """
+import sys
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QImage, QPainter
+from PySide6.QtSvg import QSvgRenderer
+
+app = QGuiApplication([])
+renderer = QSvgRenderer(sys.argv[1])
+if not renderer.isValid():
+    raise RuntimeError(f"Invalid Spellcursor SVG icon: {sys.argv[1]}")
+image = QImage(256, 256, QImage.Format.Format_ARGB32_Premultiplied)
+image.fill(Qt.GlobalColor.transparent)
+painter = QPainter(image)
+if not painter.isActive():
+    raise RuntimeError("Could not paint the Spellcursor AppImage icon")
+try:
+    renderer.render(painter)
+finally:
+    painter.end()
+if not image.save(sys.argv[2], "PNG"):
+    raise RuntimeError(f"Could not save Spellcursor PNG icon: {sys.argv[2]}")
+""", str(ROOT / "packaging/spellcursor.svg"), str(APPDIR / "spellcursor.png"),
+        env={**env, "QT_QPA_PLATFORM": "offscreen"})
+    shutil.copy2(APPDIR / "spellcursor.png", APPDIR / ".DirIcon")
+
+
 def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("BASH_FUNC_")}
     env["PYTHONNOUSERSITE"] = "1"
@@ -99,6 +128,7 @@ def main():
     (APPDIR / "usr/lib").mkdir(parents=True, exist_ok=True)
     for name in ("AppRun", "spellcursor.desktop", "spellcursor.svg"):
         shutil.copy2(ROOT / "packaging" / name, APPDIR / name)
+    build_icon(env)
     (APPDIR / "AppRun").chmod(0o755)
     executable = APPDIR / "usr/lib/spellcursor/spellcursor"
     if not executable.is_file() or executable.stat().st_size == 0:

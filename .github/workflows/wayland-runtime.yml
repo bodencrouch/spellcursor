@@ -48,6 +48,12 @@ jobs:
             cat runtime-evidence/software-drm-topology.txt
             test -n "$software_node"
             sudo chown "$(id -u):$(id -g)" "$software_node"
+            software_device="$(readlink -f "/sys/class/drm/$(basename "$software_node")/device")"
+            for node in /dev/dri/renderD*; do
+              if [ "$(readlink -f "/sys/class/drm/$(basename "$node")/device")" = "$software_device" ]; then
+                sudo chown "$(id -u):$(id -g)" "$node"
+              fi
+            done
             ls -l /dev/dri >runtime-evidence/software-drm.txt
           fi
           python3 -m venv .venv
@@ -319,7 +325,9 @@ jobs:
           # Current libdrm discovers faux VGEM devices normally. Avoid the
           # legacy KWin CI fallback that hardcodes a different runner's card1.
           if [ "$KDE_SESSION_VERSION" = 6 ]; then unset CI; fi
-          KWIN_COMPOSE=O2 QT_DEBUG_PLUGINS=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
+          # Avoid Qt's automatic portal discovery before KWin's socket exists;
+          # Lens still uses the real Screenshot portal and normal consent UI.
+          QT_NO_XDG_DESKTOP_PORTAL=1 KWIN_COMPOSE=O2 QT_DEBUG_PLUGINS=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
           for i in $(seq 1 100); do
             test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
             sleep .2
@@ -340,7 +348,7 @@ jobs:
           # Owning the bus name precedes publishing the portal interfaces.
           ready=0
           for i in $(seq 1 100); do
-            if gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.RemoteDesktop AvailableDeviceTypes >runtime-evidence/portal-ready.txt 2>&1; then
+            if gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.RemoteDesktop AvailableDeviceTypes >runtime-evidence/portal-ready.txt 2>&1 && gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.Screenshot version >runtime-evidence/screenshot-ready.txt 2>&1; then
               ready=1
               break
             fi

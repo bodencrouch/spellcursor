@@ -1383,6 +1383,9 @@ class DesktopLens(WrapCanvas):
         super().mouseMoveEvent(event)
         if self._drag:
             self.show_handle = self._hover < 0
+            # A free drag can move without starting another morph animation.
+            # Keep the native window shape aligned with every pointer move.
+            self.update_mask()
             self.update()
             self._describe()
 

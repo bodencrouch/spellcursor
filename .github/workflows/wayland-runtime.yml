@@ -1,0 +1,107 @@
+name: Spellcursor KDE Wayland runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/wayland-actions-runtime]
+    paths: [.github/workflows/wayland-runtime.yml]
+permissions:
+  contents: read
+jobs:
+  portal-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install hosted desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0
+          python3 -m venv .venv
+          .venv/bin/pip install -e '.[pyside6,linux-portal]' build
+          mkdir -p runtime-evidence
+          dpkg-query -W kwin-wayland xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt
+          .venv/bin/python -m build --wheel --outdir runtime-evidence
+      - name: Probe real KDE portal on an isolated virtual Wayland display
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/spellcursor-runtime.py" <<'PY'
+          import json, sys, time
+          from pathlib import Path
+          from qtpy.QtWidgets import QApplication
+          from spellcursor.input_status import InputStatusDialog
+          from spellcursor.portal_dbus import DBusPortalTransport
+          app = QApplication([])
+          assert app.platformName() == "wayland", app.platformName()
+          assert app.screens(), "No virtual Wayland output"
+          dialog = InputStatusDialog()
+          dialog.show()
+          dialog.refresh()
+          deadline = time.monotonic() + 15
+          while time.monotonic() < deadline:
+              app.processEvents()
+              if dialog.refresh_button.isEnabled():
+                  break
+              time.sleep(.02)
+          status = dialog.status.text()
+          dialog.grab().save("runtime-evidence/spellcursor-readiness.png")
+          Path("runtime-evidence/readiness.txt").write_text(status)
+          assert "Portal advertises:" in status, status
+          transport = DBusPortalTransport(timeout=10)
+          result = {"qt_platform": app.platformName(), "screen_count": len(app.screens()),
+                    "readiness": status, "consent_granted": False, "pixels_captured": False,
+                    "input_sent": False, "interactive_acceptance": "not tested"}
+          try:
+              session = transport.request("RemoteDesktop", "CreateSession", {})["session_handle"]
+              result["create_session"] = "passed"
+              transport.request("RemoteDesktop", "SelectDevices", session, {"types": 1})
+              result["select_keyboard"] = "passed"
+              transport.close(session)
+              result["close_session"] = "passed"
+          finally:
+              transport.disconnect()
+              Path("runtime-evidence/result.json").write_text(json.dumps(result, indent=2))
+          dialog.close()
+          print(json.dumps(result, indent=2))
+          PY
+          cat > "$RUNNER_TEMP/spellcursor-session.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=5
+          export WAYLAND_DISPLAY=wayland-spellcursor QT_QPA_PLATFORM=wayland
+          export LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software
+          pids=()
+          cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
+          trap cleanup EXIT
+          kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 &
+          pids+=("$!")
+          for i in $(seq 1 100); do
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
+            sleep .2
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR QT_QPA_PLATFORM KDE_SESSION_VERSION
+          pipewire >runtime-evidence/pipewire.log 2>&1 & pids+=("$!")
+          wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
+          backend="$(dpkg -L xdg-desktop-portal-kde | grep '/xdg-desktop-portal-kde$' | head -1)"
+          frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
+          "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
+          "$frontend" --verbose >runtime-evidence/portal.log 2>&1 & pids+=("$!")
+          gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
+          gdbus introspect --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop >runtime-evidence/portal-interfaces.txt
+          .venv/bin/python "$RUNNER_TEMP/spellcursor-runtime.py"
+          SH
+          dbus-run-session -- bash "$RUNNER_TEMP/spellcursor-session.sh"
+      - name: Explain evidence boundaries
+        if: always()
+        run: |
+          echo "This is a hosted virtual KWin session, not an interactive user desktop." >> "$GITHUB_STEP_SUMMARY"
+          echo "The probe builds the wheel, opens Spellcursor readiness UI, reads real portal properties, and exercises CreateSession, keyboard SelectDevices, and Close." >> "$GITHUB_STEP_SUMMARY"
+          echo "It does not call Start or Notify, approve a consent dialog, capture screen pixels, or prove keyboard/pointer delivery. No routine suite or new test file is added." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spellcursor-wayland-runtime-evidence
+          path: runtime-evidence/
+          retention-days: 7

@@ -9,7 +9,7 @@ from enum import Enum
 import math
 from threading import Event, Lock
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 
 class CoordinateSpace(Enum):
@@ -94,6 +94,11 @@ class InputCancelled(RuntimeError):
     pass
 
 
+class TargetUnavailable(RuntimeError):
+    """The host could not affirm the action's previously authorized target."""
+    pass
+
+
 class InputBusy(RuntimeError):
     pass
 
@@ -120,8 +125,18 @@ class InputSession:
 
     No public down/up API: each click/chord owns its entire press/release lifetime.
     A backend must not be shared across sessions or used externally concurrently.
+    An optional target_guard must promptly return exactly True only while the
+    host still verifies the previously authorized target and focus. False/None
+    or an exception stops subsequent input, but never suppresses owned releases.
+    It is a best-effort observation, not atomic OS target binding or permission.
+    Omitting it preserves the low-level API; user-facing input must provide a
+    trustworthy guard or use a backend with equivalent target-bound delivery.
     """
-    def __init__(self, backend: Backend, *, required=(), clock: Clock = time):
+    def __init__(self, backend: Backend, *, required=(), clock: Clock = time,
+                 target_guard: Callable[[], bool] | None = None):
+        if target_guard is not None and not callable(target_guard):
+            raise TypeError("target_guard must be callable or None")
+        self._target_guard = target_guard
         self._backend = backend
         self.capabilities = backend.capabilities()
         if not isinstance(self.capabilities, Capabilities):
@@ -153,14 +168,21 @@ class InputSession:
             raise TypeError("cancel must be Cancellation or None")
         return cancel if cancel is not None else Cancellation()
 
+    def _check_target(self, token):
+        token.check()
+        # A missing/unknown result fails closed; truthy strings are not evidence.
+        if self._target_guard is not None and self._target_guard() is not True:
+            raise TargetUnavailable("Authorized target/focus is no longer verified")
+        token.check()
+
     def _wait(self, duration, token):
         remaining = duration
         while remaining > 0:
-            token.check()
+            self._check_target(token)
             step = min(remaining, 0.01)
             self._clock.sleep(step)
             remaining = max(0.0, remaining - step)
-        token.check()
+        self._check_target(token)
 
     def _release(self):
         failures = []
@@ -225,8 +247,9 @@ class InputSession:
         self._duration(hold)
         token = self._token(cancel)
         with self._operation(token):
+            self._check_target(token)
             self._backend.move(point)
-            token.check()
+            self._check_target(token)
             # Track BEFORE calling down: an adapter can inject then raise.
             self._held.append(("button", button))
             self._backend.button_down(button)
@@ -245,7 +268,7 @@ class InputSession:
         token = self._token(cancel)
         with self._operation(token):
             for key in keys:
-                token.check()
+                self._check_target(token)
                 self._held.append(("key", key))
                 self._backend.key_down(key)
             self._wait(hold, token)
@@ -254,12 +277,16 @@ class InputSession:
         self._require(Capability.LITERAL_TEXT)
         if not isinstance(text, str):
             raise TypeError("text requires a string")
-        with self._operation(self._token(cancel)):
+        token = self._token(cancel)
+        with self._operation(token):
+            self._check_target(token)
             self._backend.type_text(text)
 
     def activate(self, target: str, *, cancel: Cancellation | None = None) -> None:
         self._require(Capability.ACCESSIBILITY_ACTIVATE)
         if not isinstance(target, str) or not target:
             raise ValueError("activate requires a nonempty backend target identifier")
-        with self._operation(self._token(cancel)):
+        token = self._token(cancel)
+        with self._operation(token):
+            self._check_target(token)
             self._backend.activate(target)

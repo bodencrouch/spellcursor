@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [lens/wayland-actions-runtime]
-    paths: [.github/workflows/wayland-runtime.yml]
+    paths: [.github/workflows/wayland-runtime.yml, src/lens/portal_dbus.py]
 permissions:
   contents: read
 jobs:
@@ -79,6 +79,7 @@ jobs:
               result["close_session"] = "passed"
           finally:
               transport.disconnect()
+              transport.disconnect()  # Explicit teardown remains idempotent.
               Path("runtime-evidence/result.json").write_text(json.dumps(result, indent=2))
           dialog.close()
           print(json.dumps(result, indent=2))

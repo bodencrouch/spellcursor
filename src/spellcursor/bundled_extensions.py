@@ -46,8 +46,9 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None):
     shipped = discover_extensions(Path(spellcursor_extensions.__file__).parent / 'bundled',
                                   app_id=app_id, platform=platform)
     installed = discover_extensions(user_data_dir, app_id=app_id, platform=platform)
-    reserved = {'spellcursor.accessibility'} | {package.id for package in shipped.packages}
-    action_ids = set(BUILTIN_ACTION_IDS) | {'spellcursor.accessibility.open-tools'}
+    reserved = {'spellcursor.accessibility', 'spellcursor.discord'} | {package.id for package in shipped.packages}
+    action_ids = set(BUILTIN_ACTION_IDS) | {'spellcursor.accessibility.open-tools',
+        'spellcursor.discord.message-notes', 'spellcursor.discord.copy-selected', 'spellcursor.discord.export-selected'}
     action_ids.update(action.id for package in shipped.packages for action in package.actions)
     diagnostics = list(shipped.diagnostics + installed.diagnostics)
     packages = list(shipped.packages)

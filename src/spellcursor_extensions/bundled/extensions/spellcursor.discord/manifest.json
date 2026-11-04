@@ -1,0 +1,41 @@
+{
+  "actions": [
+    {
+      "description": "Open private notes for the focused message in Spellcursor. The package receives no message or note data.",
+      "id": "spellcursor.discord.message-notes",
+      "title": "Discord · Message notes",
+      "workflow": [
+        "spellcursor.message.notes"
+      ]
+    },
+    {
+      "description": "Ask Spellcursor to copy only the selected message text to the system clipboard.",
+      "id": "spellcursor.discord.copy-selected",
+      "title": "Discord · Copy selected messages",
+      "workflow": [
+        "spellcursor.copy_selected"
+      ]
+    },
+    {
+      "description": "Open the host JSON save dialog for selected messages. The package receives no export data.",
+      "id": "spellcursor.discord.export-selected",
+      "title": "Discord · Export selected messages",
+      "workflow": [
+        "spellcursor.export_selected"
+      ]
+    }
+  ],
+  "api_version": "1.0",
+  "id": "spellcursor.discord",
+  "manifest_version": 1,
+  "name": "Discord",
+  "platforms": {
+    "linux": "compatible",
+    "macos": "unknown",
+    "windows": "unknown"
+  },
+  "supported_apps": [
+    "discord"
+  ],
+  "version": "0.1.0"
+}

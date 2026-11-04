@@ -85,8 +85,11 @@ jobs:
               if pipeline is not None:
                   pipeline.set_state(Gst.State.NULL)
               if session is not None:
-                  dbus.Interface(bus.get_object(owner, session), "org.freedesktop.portal.Session").Close()
-                  result["session_closed"] = True
+                  try:
+                      dbus.Interface(bus.get_object(owner, session), "org.freedesktop.portal.Session").Close()
+                      result["session_closed"] = True
+                  except dbus.DBusException as error:
+                      result["session_close_error"] = str(error)
               if remote_fd is not None:
                   os.close(remote_fd)
               Path("frame-evidence/stream-result.json").write_text(json.dumps(result, indent=2))
@@ -176,10 +179,13 @@ jobs:
           dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME
           pipewire >frame-evidence/pipewire.log 2>&1 & pids+=("$!")
           wireplumber >frame-evidence/wireplumber.log 2>&1 & pids+=("$!")
-          # D-Bus activation owns each portal; starting a second backend races
-          # activation and can leave the winner without the synthetic config.
-          gdbus wait --session --activate --timeout 30 org.freedesktop.impl.portal.desktop.wlr
-          gdbus wait --session --activate --timeout 30 org.freedesktop.portal.Desktop
+          backend="$(dpkg -L xdg-desktop-portal-wlr | grep '/xdg-desktop-portal-wlr$' | head -1)"
+          frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
+          # Await the explicit backend before the frontend can auto-activate it.
+          "$backend" --config "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr/config" --loglevel=DEBUG >frame-evidence/portal-wlr.log 2>&1 & pids+=("$!")
+          gdbus wait --session --timeout 30 org.freedesktop.impl.portal.desktop.wlr
+          "$frontend" --verbose >frame-evidence/portal.log 2>&1 & pids+=("$!")
+          gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
           .venv/bin/python "$RUNNER_TEMP/spellcursor-scene.py"
           SESSION
           dbus-run-session -- bash "$RUNNER_TEMP/sway-session.sh"
@@ -194,4 +200,3 @@ jobs:
           name: synthetic-sway-frame-evidence
           path: frame-evidence/
           retention-days: 7
-

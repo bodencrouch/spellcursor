@@ -143,10 +143,13 @@ class Action:
     description: str
     workflow: tuple[str, ...]
     default_shortcut: str | None = None
+    section: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         value = {"id": self.id, "title": self.title,
                  "description": self.description, "workflow": list(self.workflow)}
+        if self.section is not None:
+            value["section"] = self.section
         if self.default_shortcut is not None:
             value["default_shortcut"] = self.default_shortcut
         return value

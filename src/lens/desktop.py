@@ -18,7 +18,7 @@ from .spool import ObservationSpool, SpoolError, SpoolFull
 from .wrap import WrapCanvas
 from .appearance import APPEARANCE as A
 from .notes import NoteEditor, NotesWindow
-from .extensions import BUILTIN_ACTION_IDS, current_platform, discover_extensions
+from .extensions import BUILTIN_ACTION_IDS, current_platform, discover_extensions, action_command
 from .extension_settings import ActionSettingsDialog
 from .drag_reactions import matching_reactions, validated_target
 
@@ -176,6 +176,8 @@ class DesktopLens(WrapCanvas):
         from .bundled_extensions import load_action_catalog
         self.extension_catalog = load_action_catalog(app_data, app_id=DEFAULT_ADAPTER.key, platform=current_platform())
         self._action_specs = {action.id: action for action in self.extension_catalog.actions}
+        from .desktop_menu import migrate_action_preferences
+        migrate_action_preferences(self._action_specs.values())
         self._action_shortcuts = []
         self._install_action_shortcuts()
         self.toolbar = QFrame(self)
@@ -1177,7 +1179,7 @@ class DesktopLens(WrapCanvas):
             for action_id, sequence in self._shortcut_bindings.items()
             if ActionSettingsDialog.RESERVED_SHORTCUTS.get(
                 QKeySequence(sequence).toString(QKeySequence.PortableText), 'missing')
-                not in ('missing', action_id)
+                not in ('missing', action_command(self._action_specs[action_id]))
         )
         for shortcut in self._action_shortcuts:
             shortcut.setEnabled(False)
@@ -1262,50 +1264,8 @@ class DesktopLens(WrapCanvas):
         dialog.activateWindow()
 
     def build_menu(self):
-        menu = QMenu(self)
-        settings = QSettings()
-        order = settings.value('actionOrder', [], type=list)
-        hidden = set(settings.value('hiddenActions', [], type=list))
-        ids = [item for item in order if item in self._action_specs]
-        ids.extend(item for item in self._action_specs if item not in ids)
-        callbacks = self._action_callbacks()
-        for action_id in ids:
-            if action_id in hidden:
-                continue
-            action = self._action_specs[action_id]
-            if action_id == 'lens.export_selected':
-                exports = menu.addMenu(action.title)
-                for format, label in (('txt', 'TXT'), ('html', 'HTML'),
-                                      ('csv', 'CSV'), ('json', 'JSON'),
-                                      ('json-notes', 'JSON + private notes'),
-                                      ('json-notes-crop', 'JSON + notes + OCR crop')):
-                    item = exports.addAction(label,
-                        lambda _checked=False, f=format: self.save_selection(f))
-                    if format == 'json-notes':
-                        item.setToolTip('Includes private notes, analysis, focus, parked thoughts, tags and observed revisions.')
-                    elif format == 'json-notes-crop':
-                        item.setToolTip('Includes saved screenshot crop pixels, which may show surrounding unselected content.')
-                continue
-            if action_id in callbacks:
-                item = menu.addAction(action.title, callbacks[action_id])
-                if action_id == 'lens.capture.toggle':
-                    menu.aboutToShow.connect(lambda target=item: target.setText(
-                        'Pause capture' if self.running else 'Start visible app capture'))
-                elif action_id == 'lens.reduce_motion.toggle':
-                    item.setCheckable(True)
-                    item.setChecked(self.reduced_motion)
-                    menu.aboutToShow.connect(lambda target=item: target.setChecked(self.reduced_motion))
-                continue
-            if hasattr(action, 'workflow'):
-                item = menu.addAction(action.title if action.extension_id == 'lens.accessibility' else action.display_title)
-                item.setToolTip(f'{action.description}\n\n{action.compatibility_detail}')
-                item.triggered.connect(
-                    lambda _checked=False, target=action: self._run_extension_action(target))
-        menu.addSeparator()
-        menu.addAction('Desktop input readiness…', self.input_readiness)
-        menu.addAction('Check keyboard permission…', self.input_permission_check)
-        menu.addAction('Actions and shortcuts…', self.action_preferences)
-        return menu
+        from .desktop_menu import build_menu
+        return build_menu(self)
 
     def menu(self, point):
         menu = self.build_menu()
@@ -1383,6 +1343,9 @@ class DesktopLens(WrapCanvas):
         super().mouseMoveEvent(event)
         if self._drag:
             self.show_handle = self._hover < 0
+            # A free drag can move without starting another morph animation.
+            # Keep the native window shape aligned with every pointer move.
+            self.update_mask()
             self.update()
             self._describe()
 

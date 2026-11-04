@@ -8,6 +8,7 @@ QCheckBox::indicator { width: 18px; height: 18px; }
 QPushButton:hover, QToolButton:hover { border-color: #6ED8ED; }
 QPushButton:focus, QToolButton:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus, QListWidget:focus { border: 2px solid #6ED8ED; }
 QPushButton:disabled { color: #8898A9; }
+QMenu::item:disabled { color: #8898A9; }
 QPushButton[primary="true"] { background: #6ED8ED; color: #171D26; font-weight: 600; }
 QListWidget, QTextEdit { background: #232D3A; border: 1px solid #536477; border-radius: 8px; padding: 6px; }
 QListWidget::item { min-height: 32px; }

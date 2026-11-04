@@ -1,5 +1,7 @@
 """Accessible preferences for ordering, hiding, and remapping Lens actions."""
 
+from .extensions import action_command
+
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import (
@@ -45,7 +47,7 @@ class ActionSettingsDialog(QDialog):
 
         root = QVBoxLayout(self)
         root.addWidget(QLabel(
-            "Choose which actions appear and arrange their order. Shortcuts work while Lens is active."
+            "Choose commands for each extension menu. Shortcuts work while Lens has focus."
         ))
         self.items = QListWidget()
         self.items.setAccessibleName("Visible actions and order")
@@ -56,7 +58,7 @@ class ActionSettingsDialog(QDialog):
         hidden = set(hidden)
         for ident in ranked:
             action = by_id[ident]
-            item = QListWidgetItem(getattr(action, "display_title", action.title))
+            item = QListWidgetItem(action.title)
             detail = getattr(action, "compatibility_detail", action.description)
             item.setToolTip(f"{action.description}\n\n{detail}")
             item.setData(Qt.UserRole, ident)
@@ -79,7 +81,7 @@ class ActionSettingsDialog(QDialog):
         self.action_picker = QComboBox()
         self.action_picker.setAccessibleName("Action to assign a shortcut")
         for action in self._actions:
-            title = getattr(action, "display_title", action.title)
+            title = action.title
             self.action_picker.addItem(title, action.id)
             index = self.action_picker.count() - 1
             detail = getattr(action, "compatibility_detail", action.description)
@@ -151,7 +153,9 @@ class ActionSettingsDialog(QDialog):
                           if action.id != current and self._shortcuts.get(action.id)
                           == text and text), None)
         reserved_for = self.RESERVED_SHORTCUTS.get(text, "missing") if text else "missing"
-        reserved = (reserved_for != "missing" and reserved_for != current)
+        current_action = next((action for action in self._actions if action.id == current), None)
+        command = action_command(current_action) if current_action is not None else current
+        reserved = (reserved_for != "missing" and reserved_for != command)
         if collision:
             message = f"Already assigned to {collision}. Choose a different shortcut."
         elif reserved:

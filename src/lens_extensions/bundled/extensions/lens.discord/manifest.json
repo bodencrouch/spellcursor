@@ -1,28 +1,69 @@
 {
   "actions": [
     {
-      "description": "Open private notes for the focused message in Lens. The package receives no message or note data.",
-      "id": "lens.discord.message-notes",
-      "title": "Discord · Message notes",
+      "id": "lens.discord.select-messages",
+      "title": "Select Messages",
+      "description": "Select exposed Discord messages with the wand.",
       "workflow": [
-        "lens.message.notes"
-      ]
+        "lens.selection.mode"
+      ],
+      "section": "Selection"
     },
     {
-      "description": "Ask Lens to copy only the selected message text to the system clipboard.",
       "id": "lens.discord.copy-selected",
-      "title": "Discord · Copy selected messages",
+      "title": "Copy Selected Text",
+      "description": "Copy the selected message text.",
       "workflow": [
         "lens.copy_selected"
-      ]
+      ],
+      "section": "Selection",
+      "default_shortcut": "Ctrl+C"
     },
     {
-      "description": "Open the host JSON save dialog for selected messages. The package receives no export data.",
       "id": "lens.discord.export-selected",
-      "title": "Discord · Export selected messages",
+      "title": "Export Selected Messages",
+      "description": "Save the selected messages in a chosen format.",
       "workflow": [
         "lens.export_selected"
-      ]
+      ],
+      "section": "Selection"
+    },
+    {
+      "id": "lens.discord.message-notes",
+      "title": "Add Note\u2026",
+      "description": "Open private notes for the selected message.",
+      "workflow": [
+        "lens.message.notes"
+      ],
+      "section": "Selection",
+      "default_shortcut": "Ctrl+N"
+    },
+    {
+      "id": "lens.discord.notes",
+      "title": "Notes and Tags\u2026",
+      "description": "Browse and edit your saved notes and tags.",
+      "workflow": [
+        "lens.notes.tags"
+      ],
+      "section": "Library"
+    },
+    {
+      "id": "lens.discord.history",
+      "title": "Message History\u2026",
+      "description": "Browse messages previously observed by Lens.",
+      "workflow": [
+        "lens.history.open"
+      ],
+      "section": "Library"
+    },
+    {
+      "id": "lens.discord.capture",
+      "title": "Record Visible Messages",
+      "description": "Record only the Discord messages exposed through desktop accessibility.",
+      "workflow": [
+        "lens.capture.toggle"
+      ],
+      "section": "Recording"
     }
   ],
   "api_version": "1.0",

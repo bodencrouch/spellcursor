@@ -1,9 +1,17 @@
 {
   "actions": [
     {
+      "id": "lens.accessibility.screenshot",
+      "title": "Capture Screenshot\u2026",
+      "description": "Ask the desktop for a screenshot, then review it in Lens.",
+      "workflow": [
+        "lens.snapshot.capture"
+      ]
+    },
+    {
       "description": "Bundled frozen-screen reading and opt-in live X11 magnification. Opening tools captures nothing; live Start requires separate confirmation. No pixels are exposed to the extension.",
       "id": "lens.accessibility.open-tools",
-      "title": "Open accessibility Lens",
+      "title": "Capture Tools\u2026",
       "workflow": [
         "lens.accessibility.open"
       ]
@@ -12,7 +20,7 @@
   "api_version": "1.0",
   "id": "lens.accessibility",
   "manifest_version": 1,
-  "name": "Lens Accessibility",
+  "name": "Screen Capture",
   "platforms": {
     "linux": "compatible",
     "macos": "unknown",

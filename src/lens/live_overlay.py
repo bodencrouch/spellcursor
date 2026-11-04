@@ -1,7 +1,7 @@
 """Small opt-in live magnifier. No desktop reads until Start + confirmation."""
 import sys
 from qtpy.QtCore import Qt, QRect, Signal
-from qtpy.QtGui import QColor, QPainter, QPen
+from qtpy.QtGui import QColor, QImage, QPainter, QPen
 from qtpy.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLayout,
                             QHBoxLayout, QMessageBox, QScrollArea)
 from lens.live_capture import LiveCaptureSource, create_live_source
@@ -60,8 +60,11 @@ class LiveLens(QWidget):
         self.region = QRect()
         self.picker = None
         self._closed = False
+        self.latest_image = QImage()
+        self.frozen_target = self.frozen_lens = None
+        self._freeze_serial = 0
         layout = QVBoxLayout(self)
-        self.notice = QLabel('Opt-in live X11 pixels, 5 fps. Anything visible in the selected area may appear here. No saving, OCR or upload.')
+        self.notice = QLabel('Opt-in live X11 pixels, 5 fps. Anything visible in the selected area may appear here. No saving or upload. Freeze for review to use local OCR.')
         self.notice.setWordWrap(True)
         layout.addWidget(self.notice)
         row = QHBoxLayout()
@@ -71,6 +74,10 @@ class LiveLens(QWidget):
         for button in (self.choose, self.start_button, self.stop_button):
             row.addWidget(button)
         layout.addLayout(row)
+        self.freeze_button = QPushButton('Freeze for OCR / extension review')
+        self.freeze_button.setEnabled(False)
+        self.freeze_button.clicked.connect(self.freeze_review)
+        layout.addWidget(self.freeze_button)
         self.status = QLabel('Stopped. Choose an area; selection alone does not start capture.')
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -87,7 +94,7 @@ class LiveLens(QWidget):
         self.stream.stopped.connect(self.clear_frame)
         self.choose.clicked.connect(self.choose_area)
         self.start_button.clicked.connect(self.start_live)
-        self.stop_button.clicked.connect(lambda: self.stream.stop())
+        self.stop_button.clicked.connect(self.stop_and_clear)
         self.start_button.setEnabled(False)
         capability = self.stream.capability()
         if not capability.implemented:
@@ -95,6 +102,7 @@ class LiveLens(QWidget):
             self.status.setText(capability.detail)
 
     def choose_area(self):
+        self.retire_review()
         self.stream.stop()
         if self.picker is not None:
             return
@@ -116,6 +124,7 @@ class LiveLens(QWidget):
         self.start_button.setEnabled(region.width() >= 16 and region.height() >= 16)
 
     def start_live(self):
+        self.retire_review()
         self.stream.stop()
         if self.region.isEmpty():
             return
@@ -148,25 +157,65 @@ class LiveLens(QWidget):
     def show_frame(self, pixmap):
         if self._closed or not self.stream.is_active():
             return
+        self.latest_image = pixmap.toImage().copy()
+        self.freeze_button.setEnabled(not self.latest_image.isNull())
         enlarged = pixmap.scaled(pixmap.width() * 2, pixmap.height() * 2,
                                  Qt.KeepAspectRatio, Qt.FastTransformation)
         self.preview.setPixmap(enlarged)
         self.preview.resize(enlarged.size())
 
     def clear_frame(self, reason):
+        self.latest_image = QImage()
+        self.freeze_button.setEnabled(False)
         self.preview.clear()
         self.preview.resize(1, 1)
         self.status.setText(reason)
         self.setWindowTitle('Lens • LIVE X11 magnifier • stopped')
         self.start_button.setEnabled(not self.region.isEmpty())
 
+    def stop_and_clear(self):
+        self.retire_review()
+        self.stream.stop()
+
+    def retire_review(self):
+        lens, target = self.frozen_lens, self.frozen_target
+        self.frozen_lens = self.frozen_target = None
+        if lens is not None:
+            lens.close()
+            lens.deleteLater()
+        if target is not None:
+            target.close()
+            target.deleteLater()
+
+    def freeze_review(self):
+        if self._closed or not self.stream.is_active() or self.latest_image.isNull():
+            return
+        # Keep only the last already-approved source frame. Never grab again.
+        image = self.latest_image.copy()
+        self.stream.stop('Frozen for review; live capture stopped and preview cleared')
+        self.retire_review()
+        try:
+            from .frozen_overlay import FrozenImageTarget, FrozenLens
+            target = self.frozen_target = FrozenImageTarget(image)
+            target.show()
+            self._freeze_serial += 1
+            lens = self.frozen_lens = FrozenLens(target, self._freeze_serial, backend='live-region')
+            # Closing either review surface closes its partner and clears pixels.
+            lens.closing.connect(target.close)
+            lens.place_in_view()
+            self.status.setText('Live capture stopped. Review uses frozen source pixels; Read runs local OCR.')
+        except (RuntimeError, ValueError) as error:
+            self.retire_review()
+            self.status.setText('Frozen review unavailable: ' + str(error))
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
-            self.stream.stop()
+            self.stop_and_clear()
         else:
             super().keyPressEvent(event)
 
     def hideEvent(self, event):
+        self.retire_review()
         self.stream.stop('Hidden; capture stopped and pixels cleared')
         super().hideEvent(event)
 
@@ -175,6 +224,7 @@ class LiveLens(QWidget):
             event.accept()
             return
         self._closed = True
+        self.retire_review()
         self.stream.stop()
         if self.picker is not None:
             self.picker.close()

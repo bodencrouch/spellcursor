@@ -1,6 +1,6 @@
 # Opt-in live X11 magnification
 
-In normal Lens startup, choose **Open accessibility Lens**, select **Live X11 region magnifier**, then **Open live magnifier**. It opens stopped. The bundled UI operation grants no capture permission or pixels to extension packages. Standalone launch remains available through `scripts/run-live-lens --x11` or `lens-live`. The modules are included in the wheel; a real AppImage build is not verified.
+In normal Lens startup, choose **Open accessibility Lens**, select **Live X11 region magnifier**, then **Open live magnifier**. It opens stopped. The bundled UI operation grants no capture permission or pixels to extension packages. Standalone launch remains available through `scripts/run-live-lens --x11` or `lens-live`. The modules are included in the wheel; an AppImage at commit 4c14c02 was built and directly checked on a Debian 13 cloud desktop.
 
 The compact always-on-top viewer opens stopped. **Choose area** displays a translucent drag selector without reading screen pixels. Escape cancels. Move the viewer outside the chosen rectangle, click **Start live**, and accept the explicit ongoing-capture warning. Only then does a timer read that X11 root-window rectangle at up to five frames per second. The viewer shows a 2× copy with scrollbars when necessary.
 
@@ -10,7 +10,7 @@ The compact always-on-top viewer opens stopped. **Choose area** displays a trans
 
 This backend intentionally bypasses no portal denial: it is a distinct explicitly selected X11 mode and never an automatic fallback. X11 itself has no system permission picker. Every visible item entering the selected rectangle can be displayed, including unrelated private content. A rectangle is not tied to a particular application or window identity. It captures occluding windows and desktop pixels, not hidden application content. The application makes a region grab rather than first retaining a full-screen image. X11 is not a security isolation boundary and cannot guarantee protected-content behavior.
 
-The code retains only the current displayed magnified frame, replaces it on each update, and clears its references on stop. It does not save, upload, OCR, run extensions, or maintain a frame history. Memory is not securely erased; OS/compositor buffering is outside its control. Screenshot pixels are not text available for selection/copy. No screen reads occur on construction, startup, selection, or consent dismissal.
+The viewer retains the latest source image and its magnified display, replaces both on each update, and clears their references on stop. It does not save, upload, or maintain a frame history. **Freeze for OCR / extension review** explicitly copies that already-approved source image, stops capture, and opens the existing frozen review. It performs no extra screen grab and no automatic OCR. Read runs local OCR; the selected-text extension still requires its separate source review and consent. Stop / clear, Escape, hiding or closing the live viewer also closes its frozen review and clears those pixels. Starting again or choosing another region retires the old review. Memory is not securely erased; OS/compositor buffering is outside its control. Screenshot pixels are not text available for selection/copy. No screen reads occur on construction, startup, selection, or consent dismissal.
 
 ## Intentional first-version limits
 
@@ -31,7 +31,17 @@ The current viewer and its consent copy remain X11-specific.
 
 ## Verification and consent still needed
 
-The prior brief authorized cloud X11 run showed a 2× frame and stop/clear, but multiple changing frames were not independently observed. This bundled integration used only quick inline checks and compilation, with capture methods forbidden during checks; no automated test files/suites or additional capture. Switching to another mode or closing the accessibility control stops/clears the embedded live viewer. Closing the viewer does not quit the main Discord Lens app. Multi-frame freshness and broader compositor behavior remain unverified.
+Direct authorized cloud-desktop checks verified live source pixels, Stop / clear, and automatic stop/clear when the AppImage viewer overlapped its source. The same AppImage opened a local image, entered fullscreen review, and returned local Tesseract text. The freeze handoff received source review and quick inline PySide6 checks for pixel preservation, stopping capture, repeated review, Stop/Escape/hide/close cleanup. No routine suite or new test files were used. These narrow checks do not certify other compositors or platforms.
 
 Before an assistant starts it on a real desktop, obtain approval for ongoing capture of the specifically chosen visible region at up to 5 fps until stopped, including any private material appearing there. One earlier single screenshot approval is not approval for this stream. The in-app per-run warning remains required.
 
+
+
+## Over-source research boundary
+
+XComposite named-window pixmaps could exclude unrelated Lens windows, but also
+expose covered source content. Such a backend needs explicit named-window
+selection and fresh consent, lifecycle invalidation, pixel-format validation,
+and no root-screen fallback. A cloud native-terminal Python-Xlib probe was
+rejected by X-server authentication before capability verification. No access
+settings were changed and no XComposite backend is shipped by this change.

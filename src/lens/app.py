@@ -695,7 +695,8 @@ def main():
         from .accessibility import capture_worker
         return capture_worker()
     if "--help" in sys.argv or "-h" in sys.argv:
-        print("usage: lens [--version | --self-test | --check-capture [--pid PID] | --snapshot]\n\n"
+        print("usage: lens [--version | --self-test | --check-capture [--pid PID] | --snapshot | --accessibility]\n\n"
+              "  --accessibility  open capture/OCR tools with native Qt platform; no capture on launch\n"
               "  --self-test      test local storage, selection, OCR and clipboard\n"
               f"  --check-capture  report {DEFAULT_ADAPTER.display_name} accessibility status without message text\n"
               f"  --pid PID        target one matching {DEFAULT_ADAPTER.display_name} process for diagnostics")
@@ -705,11 +706,19 @@ def main():
         return 0
     # KDE's XWayland surface supports explicit desktop positioning and input masks.
     # Keep explicit platform overrides (including software/offscreen test runs).
-    if os.environ.get('WAYLAND_DISPLAY') and '--self-test' not in sys.argv:
+    if (os.environ.get('WAYLAND_DISPLAY') and '--self-test' not in sys.argv
+            and '--accessibility' not in sys.argv):
         os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
     application = QApplication.instance() or QApplication(sys.argv)
     application.setApplicationName("Lens")
     apply_theme(application)
+    if '--accessibility' in sys.argv:
+        from .frozen_overlay import FloatingPortalLens
+        application.setQuitOnLastWindowClosed(False)
+        control = FloatingPortalLens(backend='choose')
+        control.closed.connect(application.quit)
+        control.show()
+        return application.exec()
     if '--check-capture' in sys.argv:
         from .accessibility import MAX_READ_TIMEOUT, read_snapshot
         process_id = None

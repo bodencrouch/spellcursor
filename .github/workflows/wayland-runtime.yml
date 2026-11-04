@@ -27,7 +27,7 @@ jobs:
       - name: Install hosted desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
+          sudo apt-get install -y kwin-wayland kwin-common xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
           sudo apt-get install -y libkf${{ matrix.kde }}service-bin
           if [ "${{ matrix.kde }}" = 6 ]; then
             sudo apt-get install -y qml6-module-qt5compat-graphicaleffects
@@ -35,7 +35,7 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence
-          dpkg-query -W kwin-wayland xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt
+          dpkg-query -W kwin-wayland kwin-common xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt
           .venv/bin/python -m build --wheel --outdir runtime-evidence
       - name: Probe real KDE portal on an isolated virtual Wayland display
         shell: bash

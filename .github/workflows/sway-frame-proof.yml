@@ -15,11 +15,18 @@ jobs:
       - name: Install supported Sway and PipeWire tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber dbus-x11 python3-gi python3-dbus gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-good libegl1 libxcb-cursor0
+          sudo apt-get install -y sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber dbus-x11 python3-gi python3-dbus gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-good libegl1 libxcb-cursor0 meson ninja-build pkg-config libpipewire-0.3-dev libwayland-dev wayland-protocols libinih-dev libgbm-dev libdrm-dev libsystemd-dev
+          # 0.7 requires a DMA-BUF format even on a SHM-only software renderer.
+          # Build the upstream 0.8.1 release, which supports the headless path.
+          git clone https://github.com/emersion/xdg-desktop-portal-wlr.git "$RUNNER_TEMP/portal-wlr-source"
+          git -C "$RUNNER_TEMP/portal-wlr-source" checkout --detach v0.8.1
+          meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
+          ninja -C "$RUNNER_TEMP/portal-wlr-build"
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6]'
           mkdir -p frame-evidence
           dpkg-query -W sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire > frame-evidence/packages.txt
+          git -C "$RUNNER_TEMP/portal-wlr-source" rev-parse HEAD > frame-evidence/portal-wlr-revision.txt
       - name: Receive one synthetic frame and open Lens frozen review
         shell: bash
         run: |
@@ -179,7 +186,7 @@ jobs:
           dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME
           pipewire >frame-evidence/pipewire.log 2>&1 & pids+=("$!")
           wireplumber >frame-evidence/wireplumber.log 2>&1 & pids+=("$!")
-          backend="$(dpkg -L xdg-desktop-portal-wlr | grep '/xdg-desktop-portal-wlr$' | head -1)"
+          backend="$RUNNER_TEMP/portal-wlr-build/xdg-desktop-portal-wlr"
           frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
           # Await the explicit backend before the frontend can auto-activate it.
           "$backend" --config "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr/config" --loglevel=DEBUG >frame-evidence/portal-wlr.log 2>&1 & pids+=("$!")

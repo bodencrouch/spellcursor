@@ -97,7 +97,10 @@
     "conversation_component": 0,
     "message_component": 1,
     "field_prefixes": {
-      "text": "message-content-",
+      "text": [
+        "message-content-",
+        "message-accessories-"
+      ],
       "author": "message-username-",
       "source_time": "message-timestamp-"
     },

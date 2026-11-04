@@ -10,3 +10,8 @@ DEFAULT_MESSAGE_ADAPTER = 'discord'
 
 def bundled_message_adapters():
     return (DiscordMessageAdapter(),)
+
+# Shipped namespace reservations belong to the distribution, not the host.
+RESERVED_PACKAGE_IDS = frozenset({'lens.accessibility', 'lens.discord'})
+RESERVED_ACTION_IDS = frozenset({'lens.accessibility.open-tools',
+    'lens.discord.message-notes', 'lens.discord.copy-selected', 'lens.discord.export-selected'})

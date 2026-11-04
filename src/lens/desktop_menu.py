@@ -2,6 +2,7 @@
 import json
 
 from qtpy.QtCore import QSettings
+from qtpy.QtWidgets import QActionGroup
 from qtpy.QtWidgets import QMenu, QMessageBox
 
 from .extensions import action_command
@@ -103,6 +104,30 @@ def build_menu(owner):
     if menu.actions():
         menu.addSeparator()
     preferences = menu.addMenu('Settings')
+    sources = preferences.addMenu('Message Source')
+    group = QActionGroup(sources)
+    group.setExclusive(True)
+    choices = [(None, 'None'), *((key, provider.display_name) for key, provider in
+                                sorted(owner.message_providers.items()))]
+    source_items = []
+    def refresh_source():
+        current = owner.provider.key if owner.provider is not None else None
+        for key, item in source_items:
+            item.setChecked(key == current)
+    def choose_source(checked, key):
+        if checked:
+            owner.set_message_provider(key)
+            refresh_source()
+    for key, name in choices:
+        item = sources.addAction(name.replace('&', '&&'))
+        item.setData(key)
+        item.setCheckable(True)
+        group.addAction(item)
+        item.triggered.connect(lambda checked, selected=key: choose_source(checked, selected))
+        source_items.append((key, item))
+    sources.aboutToShow.connect(refresh_source)
+    refresh_source()
+    preferences.addSeparator()
     preferences.addAction('Actions and Shortcuts…', owner.action_preferences)
     if 'lens.reduce_motion.toggle' not in hidden:
         motion = preferences.addAction('Reduce Motion')

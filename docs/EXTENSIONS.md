@@ -116,3 +116,9 @@ selection and recording show their current state; commands requiring a selection
 are disabled when empty; exporting offers the host's supported formats. Merely
 opening a menu does not execute a workflow. Existing host-command preferences
 migrate to their extension action IDs, including hidden commands and shortcuts.
+
+## Message capture providers
+
+A package may own message capture policy as well as menu actions through an optional
+`message_provider` declaration. See [Message provider extensions](BUNDLED_MESSAGE_EXTENSIONS.md)
+for the versioned schema, source selection, helper isolation and migration details.

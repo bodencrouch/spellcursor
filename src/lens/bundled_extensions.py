@@ -1,21 +1,10 @@
-"""Bootstrap explicitly shipped trusted adapters in each host process.
+"""Compose shipped defaults and installed declarations at the application edge.
 
-This is not an installer, permission grant, third-party discovery or sandbox.
-Both desktop and isolated capture helpers import the same shipped composition.
+Capture helpers receive validated data and never import this composition root.
 """
-import re
-from lens_extensions import DEFAULT_MESSAGE_ADAPTER, bundled_message_adapters
-from .message_adapters import MessageAdapter
-
-
-def validate_message_adapter(adapter: MessageAdapter) -> None:
-    if (not isinstance(getattr(adapter, 'key', None), str)
-            or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', adapter.key)
-            or not all(isinstance(getattr(adapter, field, None), str) and getattr(adapter, field)
-                       for field in ('display_name', 'source_name', 'identity_name'))
-            or not all(callable(getattr(adapter, field, None))
-                       for field in ('matches_application', 'row_identity', 'content_field'))):
-        raise ValueError('invalid accessibility message adapter')
+from lens_extensions import (DEFAULT_MESSAGE_ADAPTER, bundled_message_adapters,
+                             RESERVED_PACKAGE_IDS, RESERVED_ACTION_IDS)
+from .message_adapters import MessageAdapter, validate_message_adapter
 
 
 def load_bundled_message_adapters() -> dict[str, MessageAdapter]:
@@ -29,8 +18,6 @@ def load_bundled_message_adapters() -> dict[str, MessageAdapter]:
         raise ValueError('default bundled message adapter is unavailable')
     return adapters
 
-
-DEFAULT_ADAPTER = load_bundled_message_adapters()[DEFAULT_MESSAGE_ADAPTER]
 
 
 def load_action_catalog(user_data_dir, *, app_id=None, platform=None):
@@ -46,20 +33,35 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None):
     shipped = discover_extensions(Path(lens_extensions.__file__).parent / 'bundled',
                                   app_id=app_id, platform=platform)
     installed = discover_extensions(user_data_dir, app_id=app_id, platform=platform)
-    reserved = {'lens.accessibility', 'lens.discord'} | {package.id for package in shipped.packages}
-    action_ids = set(BUILTIN_ACTION_IDS) | {'lens.accessibility.open-tools',
-        'lens.discord.message-notes', 'lens.discord.copy-selected', 'lens.discord.export-selected'}
+    reserved = set(RESERVED_PACKAGE_IDS) | {package.id for package in shipped.packages}
+    action_ids = set(BUILTIN_ACTION_IDS) | set(RESERVED_ACTION_IDS)
     action_ids.update(action.id for package in shipped.packages for action in package.actions)
     diagnostics = list(shipped.diagnostics + installed.diagnostics)
     packages = list(shipped.packages)
+    provider_keys = {package.message_provider.key for package in shipped.packages
+                     if package.message_provider is not None}
     for package in installed.packages:
         if package.id in reserved:
             diagnostics.append(ExtensionDiagnostic(package.directory,
                 'Package identity is reserved for a bundled extension', package.id))
+        elif package.message_provider is not None and package.message_provider.key in provider_keys:
+            diagnostics.append(ExtensionDiagnostic(package.directory,
+                'Message provider identity is already owned by another extension', package.id))
         elif action_ids.intersection(action.id for action in package.actions):
             diagnostics.append(ExtensionDiagnostic(package.directory,
                 'Action identity collides with a built-in, bundled or earlier extension action', package.id))
         else:
             packages.append(package)
+            if package.message_provider is not None:
+                provider_keys.add(package.message_provider.key)
             action_ids.update(action.id for action in package.actions)
     return ExtensionCatalog(tuple(packages), tuple(diagnostics), app_id, installed.platform)
+
+
+def compose_message_sources(user_data_dir, *, platform=None):
+    """Application composition root: shipped default plus validated provider data."""
+    catalog = load_action_catalog(user_data_dir, platform=platform)
+    providers = {package.message_provider.key: package.message_provider
+                 for package in catalog.packages if package.message_provider is not None
+                 and package.platform_status(catalog.platform) != 'incompatible'}
+    return catalog, providers, DEFAULT_MESSAGE_ADAPTER

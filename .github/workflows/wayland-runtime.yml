@@ -251,29 +251,26 @@ jobs:
           pids=()
           cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
           trap cleanup EXIT
-          kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 &
-          pids+=("$!")
+          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
+          printf '[preferred]\ndefault=kde\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>"
+          export AT_SPI_BUS_ADDRESS="$(/usr/bin/python3 -c 'import dbus; b=dbus.SessionBus(); print(dbus.Interface(b.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress())')"
+          gdbus call --address "$AT_SPI_BUS_ADDRESS" --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/accessible/root --method org.a11y.atspi.Accessible.GetChildren >runtime-evidence/registry-ready.txt
+          # KWin's Qt services can auto-activate the portals. Publish their full
+          # environment first, and let D-Bus be their sole process owner.
+          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME QT_QPA_PLATFORM KDE_SESSION_VERSION AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON
+          pipewire >runtime-evidence/pipewire.log 2>&1 & pids+=("$!")
+          wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
+          kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
           for i in $(seq 1 100); do
             test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
             sleep .2
           done
           test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR QT_QPA_PLATFORM KDE_SESSION_VERSION
-          pipewire >runtime-evidence/pipewire.log 2>&1 & pids+=("$!")
-          wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
-          backend="$(dpkg -L xdg-desktop-portal-kde | grep '/xdg-desktop-portal-kde$' | head -1)"
-          frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
-          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
-          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>"
-          export AT_SPI_BUS_ADDRESS="$(/usr/bin/python3 -c 'import dbus; b=dbus.SessionBus(); print(dbus.Interface(b.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress())')"
-          gdbus call --address "$AT_SPI_BUS_ADDRESS" --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/accessible/root --method org.a11y.atspi.Accessible.GetChildren >runtime-evidence/registry-ready.txt
-          dbus-update-activation-environment AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON
-          # Use the runner's KDE 6 Wayland backend for capture and consent UI.
-          QT_LOGGING_RULES='qt.accessibility.*=true' "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
-          gdbus wait --session --timeout 30 org.freedesktop.impl.portal.desktop.kde
-
-          "$frontend" --verbose >runtime-evidence/portal.log 2>&1 & pids+=("$!")
-          gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
+          gdbus wait --session --activate --timeout 30 org.freedesktop.impl.portal.desktop.kde
+          gdbus wait --session --activate --timeout 30 org.freedesktop.portal.Desktop
           # Owning the bus name precedes publishing the portal interfaces.
           ready=0
           for i in $(seq 1 100); do
@@ -291,7 +288,7 @@ jobs:
           gdbus introspect --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop >runtime-evidence/portal-interfaces.txt
           .venv/bin/python "$RUNNER_TEMP/spellcursor-runtime.py"
           SH
-          dbus-run-session -- bash "$RUNNER_TEMP/spellcursor-session.sh"
+          dbus-run-session -- bash "$RUNNER_TEMP/spellcursor-session.sh" 2>&1 | tee runtime-evidence/session.log
       - name: Explain evidence boundaries
         if: always()
         run: |

@@ -180,6 +180,8 @@ jobs:
               clicked = False
               while time.monotonic() < deadline and not clicked:
                   desktop = pyatspi.Registry.getDesktop(0)
+                  observed = [{"name": a.name, "pid": a.get_process_id()} for a in desktop]
+                  Path("runtime-evidence/accessible-apps.json").write_text(json.dumps(observed, indent=2))
                   for application in desktop:
                       if application.get_process_id() != expected_pid:
                           continue
@@ -239,10 +241,15 @@ jobs:
           backend="$(dpkg -L xdg-desktop-portal-kde | grep '/xdg-desktop-portal-kde$' | head -1)"
           frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
           gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>"
           "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
-          export LENS_PORTAL_PID="$!"
+
           "$frontend" --verbose >runtime-evidence/portal.log 2>&1 & pids+=("$!")
           gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
+          gdbus wait --session --timeout 30 org.freedesktop.impl.portal.desktop.kde
+          portal_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetConnectionUnixProcessID org.freedesktop.impl.portal.desktop.kde)"
+          export LENS_PORTAL_PID="$(echo "$portal_pid" | grep -oE '[0-9]+' | tail -1)"
+          echo "$LENS_PORTAL_PID" > runtime-evidence/portal-pid.txt
           gdbus introspect --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop >runtime-evidence/portal-interfaces.txt
           .venv/bin/python "$RUNNER_TEMP/lens-runtime.py"
           SH

@@ -58,6 +58,7 @@ class ExtensionAction:
     context_platform: str = "unknown"
     target_roles: tuple[str, ...] = ()
     reaction_label: str | None = None
+    section: str = ""
 
     @property
     def compatibility_label(self) -> str:
@@ -144,9 +145,9 @@ class ExtensionCatalog:
             if package.is_available(app_id=self.app_id, platform=self.platform)
             for action in package.actions
         )
-        accessibility = tuple(action for action in contributed if action.id == "spellcursor.accessibility.open-tools")
-        others = tuple(action for action in contributed if action.id != "spellcursor.accessibility.open-tools")
-        return (*accessibility, *(action for action in BUILTIN_ACTIONS if action.id != "spellcursor.accessibility.open"), *others)
+        host_actions = tuple(action for action in BUILTIN_ACTIONS
+                             if action.category in {"appearance", "application"})
+        return (*contributed, *host_actions)
 
 
 BUILTIN_ACTIONS: tuple[ActionSpec, ...] = (
@@ -286,7 +287,7 @@ def _parse_manifest(directory: Path) -> ExtensionPackage:
         if not isinstance(action, dict):
             raise ManifestError(f"{where} must be an object")
         required = {"id", "title", "description", "workflow"}
-        optional = {"default_shortcut", "target_roles", "reaction_label"}
+        optional = {"default_shortcut", "target_roles", "reaction_label", "section"}
         if not required <= action.keys() or action.keys() - required - optional:
             _require_exact_keys(action, required, where)
         action_id = _identifier(action["id"], f"{where}.id")
@@ -326,6 +327,7 @@ def _parse_manifest(directory: Path) -> ExtensionPackage:
             workflow=tuple(workflow),
             target_roles=tuple(roles or ()),
             reaction_label=reaction,
+            section=_text(action["section"], "name") if "section" in action else "",
             default_shortcut=shortcut.strip() if shortcut is not None else None,
         ))
 
@@ -413,3 +415,9 @@ __all__ = [
     "ExtensionPackage",
     "discover_extensions",
 ]
+
+
+def action_command(action):
+    """Return the single host command represented by a menu contribution."""
+    workflow = getattr(action, 'workflow', ())
+    return workflow[0] if len(workflow) == 1 else action.id

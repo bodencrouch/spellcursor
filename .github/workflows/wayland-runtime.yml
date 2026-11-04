@@ -291,7 +291,14 @@ jobs:
           dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME QT_QPA_PLATFORM KDE_SESSION_VERSION AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON
           pipewire >runtime-evidence/pipewire.log 2>&1 & pids+=("$!")
           wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
-          kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
+          if [ "$KDE_SESSION_VERSION" = 6 ]; then
+            export QT_PLUGIN_PATH="$(dpkg -L kwin-common | sed -n 's@/kwin/plugins/screenshot.so$@@p' | head -1)"
+            test -n "$QT_PLUGIN_PATH"
+            test -f "$QT_PLUGIN_PATH/kwin/plugins/screenshot.so"
+            echo "$QT_PLUGIN_PATH" >runtime-evidence/kwin-plugin-path.txt
+            dbus-update-activation-environment QT_PLUGIN_PATH
+          fi
+          QT_DEBUG_PLUGINS=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
           for i in $(seq 1 100); do
             test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
             sleep .2
@@ -302,8 +309,8 @@ jobs:
           gdbus introspect --session --dest org.kde.KWin --object-path /Plugins >runtime-evidence/kwin-plugins-before.txt
           # Explicitly load the installed services through KWin's normal plugin API.
           # This changes no interface permission or portal consent policy.
-          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.loadPlugin screenshot >runtime-evidence/load-screenshot.txt
-          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.loadPlugin screencast >runtime-evidence/load-screencast.txt
+          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.LoadPlugin screenshot >runtime-evidence/load-screenshot.txt
+          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.LoadPlugin screencast >runtime-evidence/load-screencast.txt
           gdbus introspect --session --dest org.kde.KWin --object-path /Plugins >runtime-evidence/kwin-plugins-after.txt
           gdbus wait --session --timeout 30 org.kde.KWin.ScreenShot2
           fi
@@ -324,7 +331,7 @@ jobs:
           export LENS_PORTAL_PID="$(echo "$portal_pid" | grep -oE '[0-9]+' | tail -1)"
           echo "$LENS_PORTAL_PID" > runtime-evidence/portal-pid.txt
           gdbus introspect --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop >runtime-evidence/portal-interfaces.txt
-          .venv/bin/python "$RUNNER_TEMP/lens-runtime.py"
+          env -u QT_PLUGIN_PATH .venv/bin/python "$RUNNER_TEMP/lens-runtime.py"
           SH
           dbus-run-session -- bash "$RUNNER_TEMP/lens-session.sh" 2>&1 | tee runtime-evidence/session.log
       - name: Explain evidence boundaries

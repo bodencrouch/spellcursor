@@ -33,8 +33,15 @@ Provider declaration version 1 requires these fields:
 | `row_prefix`, `row_separator` | Fixed row-ID prefix and one punctuation separator |
 | `component_kinds` | Two to eight ID components: `digits` or ASCII `token` |
 | `conversation_component`, `message_component` | Distinct zero-based component indices |
-| `field_prefixes` | Exact `text`, `author`, `source_time` prefixes, followed by message ID |
+| `field_prefixes` | Exact `text`, `author`, `source_time` prefixes, followed by message ID; text also accepts up to eight distinct prefixes |
 | `viewport_roles` | Exposed container roles used for clipping |
+
+A text mapping with several prefixes collects those exposed regions in tree order.
+Discord maps both its message body and accessory region so visible embed cards and
+attachments remain readable when the body is above the viewport. The shared reader
+expands embedded accessibility objects through AT-SPI Hypertext anchors, preserving
+inline text order, visibility checks, traversal budgets and a recursion limit.
+Offscreen authors or timestamps remain empty rather than being inferred.
 
 Conversation scopes are always `provider-key:conversation-id`. Message IDs preserve
 leading zeros. Declarations have bounded strings/lists and reject unknown fields,

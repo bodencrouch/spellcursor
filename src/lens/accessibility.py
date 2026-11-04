@@ -141,8 +141,10 @@ def read_snapshot(*, application=None, adapter=None, process_id=None, max_nodes=
             return None
         return [rect.x, rect.y, rect.width, rect.height]
 
-    def text_content(node):
-        """Prefer accessible text; otherwise concatenate leaf names once, in tree order."""
+    def text_content(node, depth=0):
+        """Resolve exposed hypertext anchors without reading hidden descendants."""
+        if depth > 32:
+            raise _Limit()
         if not is_showing(node):
             return ''
         iface = call(node.get_text_iface)
@@ -152,6 +154,33 @@ def read_snapshot(*, application=None, adapter=None, process_id=None, max_nodes=
                 raise _Limit()
             value = call(atspi.Text.get_text, iface, 0, count) if atspi else call(iface.get_text, 0, count)
             if value:
+                if '\ufffc' in value:
+                    getter = getattr(node, 'get_hypertext_iface', None)
+                    hypertext = call(getter) if getter else None
+                    parts, start = [], 0
+                    for offset, character in enumerate(value):
+                        if character != '\ufffc':
+                            continue
+                        parts.append(value[start:offset])
+                        if hypertext is not None:
+                            index = (call(atspi.Hypertext.get_link_index, hypertext, offset)
+                                     if atspi else call(hypertext.get_link_index, offset))
+                            if index >= 0:
+                                link = (call(atspi.Hypertext.get_link, hypertext, index)
+                                        if atspi else call(hypertext.get_link, index))
+                                embedded = call(link.get_object, 0) if link else None
+                                if embedded is not None and embedded != node:
+                                    visit(embedded)
+                                    content = text_content(embedded, depth + 1)
+                                    if content:
+                                        role = call(embedded.get_role_name)
+                                        block = role in ('section', 'article', 'heading', 'paragraph', 'panel')
+                                        parts.append('\n' + content + '\n' if block else content)
+                        start = offset + 1
+                    parts.append(value[start:])
+                    value = ''.join(parts)
+                    if len(value) > 100_000:
+                        raise _Limit()
                 return value
         child_nodes = list(children(node))
         if not child_nodes:
@@ -159,25 +188,35 @@ def read_snapshot(*, application=None, adapter=None, process_id=None, max_nodes=
         parts = []
         for child in child_nodes:
             visit(child)
-            value = text_content(child)
+            value = text_content(child, depth + 1)
             if value:
                 parts.append(value)
         return ''.join(parts)
 
     def row_content(node, message_id):
         fields = {'text': '', 'author': '', 'source_time': ''}
+        text_parts = []
         details = []
         detail_keys = set()
         details_complete = True
-        stack = list(reversed(list(children(node))))
+        stack = [(child, False) for child in reversed(list(children(node)))]
         while stack:
-            child = stack.pop()
+            child, inside_field = stack.pop()
             ident = visit(child)
             if not is_showing(child):
                 continue
-            field = adapter.content_field(ident, message_id)
+            # Text is extracted once per mapped region; its descendants still
+            # contribute bounded link/image/control details to structured exports.
+            field = None if inside_field else adapter.content_field(ident, message_id)
             if field:
-                fields[field] = text_content(child)
+                value = text_content(child)
+                if field == 'text':
+                    if value.strip():
+                        text_parts.append(value)
+                    if sum(map(len, text_parts)) > 100_000:
+                        raise _Limit()
+                else:
+                    fields[field] = value
             else:
                 role = call(child.get_role_name) or ''
                 if role in detail_roles:
@@ -213,7 +252,9 @@ def read_snapshot(*, application=None, adapter=None, process_id=None, max_nodes=
                             detail_keys.add(key)
                         else:
                             details_complete = False
-                stack.extend(reversed(list(children(child))))
+            stack.extend((descendant, inside_field or bool(field))
+                         for descendant in reversed(list(children(child))))
+        fields['text'] = '\n'.join(text_parts)
         fields['accessible_details'] = dict(items=details, truncated=not details_complete)
         return fields
 

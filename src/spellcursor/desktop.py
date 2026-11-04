@@ -2,7 +2,6 @@
 from pathlib import Path
 from dataclasses import replace
 import math
-from datetime import datetime, timezone
 import json
 
 from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, QSettings, QStandardPaths, QTimer, Qt, QVariantAnimation, QEasingCurve, Slot
@@ -15,6 +14,8 @@ from .accessibility import AccessibilityCapture
 from .archive import ArchiveWindow, save_text
 from .journal import Journal, export_records
 from .spool import ObservationSpool, SpoolError, SpoolFull
+from .observation_ingestion import (snapshot_observations, flush_observations,
+    QueueReadError, JournalWriteError, QueueAcknowledgeError)
 from .wrap import WrapCanvas
 from .appearance import APPEARANCE as A
 from .notes import NoteEditor, NotesWindow
@@ -810,13 +811,8 @@ class DesktopSpellcursor(WrapCanvas):
             self.status(snapshot.get('status', 'No message conversation is exposed.') + suffix)
             return
         self._message_source_active = True
-        at = datetime.now(timezone.utc).isoformat()
-        observations = [dict(scope=scope, message_id=message['id'],
-            text=message['text'], author=message.get('author',''),
-            source_time=message.get('source_time',''),
-            source=message.get('source',self.provider_source),
-            identity=message.get('identity',self.provider_identity), observed_at=at,
-            accessible_details=message.get('accessible_details')) for message in snapshot['messages']]
+        observations = snapshot_observations(snapshot, source=self.provider_source,
+                                             identity=self.provider_identity)
         # The whole visible batch reaches the private durable spool before any
         # journal checkpoint or observation write is attempted.
         try:
@@ -984,48 +980,39 @@ class DesktopSpellcursor(WrapCanvas):
     def flush_pending(self):
         if not self._ensure_spool():
             return False
-        while True:
-            try:
-                pending = self._spool.peek()
-            except Exception:
-                self._spool_warning_state = 'unavailable'
-                self._spool_warning = 'The pending observation queue could not be read; capture is paused.'
-                self.pause_capture()
-                self.status(self._spool_warning)
-                return False
-            if pending is None:
-                self._spool_warning = ''
-                self._spool_warning_state = ''
-                self._spool_pending_count = 0
-                return True
-            sequence, observation = pending
-            try:
-                self.journal.observe(**observation)
-            except Exception as error:
-                self.pause_capture()
-                count = self._pending_count()
-                self._spool_pending_count = count or 0
-                self._spool_warning_state = 'journal' if count is not None else 'unavailable'
-                self._spool_warning = (
-                    f'{count} observation(s) remain durably queued locally; the journal write '
-                    'failed. Capture is paused.' if count is not None else
-                    'The journal write failed and the pending queue could not be verified.')
-                self.status(self._spool_warning + ' Start capture to retry: ' + str(error))
-                QToolTip.showText(self.mapToGlobal(self.handle_rect().center().toPoint()),
-                                  self.accessibleDescription(), self)
-                return False
-            try:
-                # A crash before this acknowledgement replays the identical
-                # observation; Journal.observe coalesces identical current state.
-                self._spool.acknowledge(sequence)
-            except Exception:
-                self._spool_warning_state = 'unavailable'
-                self._spool_pending_count = 0
-                self._spool_warning = ('The journal accepted an observation but the queue could '
-                                       'not acknowledge it; a retry may replay this identical row.')
-                self.pause_capture()
-                self.status(self._spool_warning)
-                return False
+        try:
+            flush_observations(self._spool, self.journal)
+        except QueueReadError:
+            self._spool_warning_state = 'unavailable'
+            self._spool_warning = 'The pending observation queue could not be read; capture is paused.'
+            self.pause_capture()
+            self.status(self._spool_warning)
+            return False
+        except JournalWriteError as error:
+            self.pause_capture()
+            count = self._pending_count()
+            self._spool_pending_count = count or 0
+            self._spool_warning_state = 'journal' if count is not None else 'unavailable'
+            self._spool_warning = (
+                f'{count} observation(s) remain durably queued locally; the journal write '
+                'failed. Capture is paused.' if count is not None else
+                'The journal write failed and the pending queue could not be verified.')
+            self.status(self._spool_warning + ' Start capture to retry: ' + str(error))
+            QToolTip.showText(self.mapToGlobal(self.handle_rect().center().toPoint()),
+                              self.accessibleDescription(), self)
+            return False
+        except QueueAcknowledgeError:
+            self._spool_warning_state = 'unavailable'
+            self._spool_pending_count = 0
+            self._spool_warning = ('The journal accepted an observation but the queue could '
+                                   'not acknowledge it; a retry may replay this identical row.')
+            self.pause_capture()
+            self.status(self._spool_warning)
+            return False
+        self._spool_warning = ''
+        self._spool_warning_state = ''
+        self._spool_pending_count = 0
+        return True
 
     def _ensure_spool(self, *, raise_error=False):
         if self._spool is None:
@@ -1540,3 +1527,4 @@ class DesktopSpellcursor(WrapCanvas):
         if self._spool is not None:
             self._spool.close()
         event.accept()
+

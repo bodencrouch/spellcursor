@@ -1213,6 +1213,17 @@ class DesktopLens(WrapCanvas):
             self.tray.setContextMenu(self.build_menu())
         self.status('Action layout and Lens shortcuts saved.')
 
+    def input_readiness(self):
+        from .input_status import InputStatusDialog
+        dialog = getattr(self, '_input_status_dialog', None)
+        if dialog is None:
+            dialog = InputStatusDialog(self)
+            self._input_status_dialog = dialog
+            dialog.destroyed.connect(lambda: setattr(self, '_input_status_dialog', None))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def build_menu(self):
         menu = QMenu(self)
         settings = QSettings()
@@ -1254,6 +1265,7 @@ class DesktopLens(WrapCanvas):
                 item.triggered.connect(
                     lambda _checked=False, target=action: self._run_extension_action(target))
         menu.addSeparator()
+        menu.addAction('Desktop input readiness…', self.input_readiness)
         menu.addAction('Actions and shortcuts…', self.action_preferences)
         return menu
 

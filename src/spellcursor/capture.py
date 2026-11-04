@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .qt_dbus import completed_reply
+
 import os
 import re
 import stat
@@ -14,9 +16,9 @@ from qtpy.QtGui import QImage, QImageReader
 
 try:
     from qtpy.QtDBus import (QDBusConnection, QDBusMessage,
-                            QDBusPendingCallWatcher, QDBusPendingReply)
+                            QDBusPendingCallWatcher)
 except ImportError:  # QtDBus is optional on platforms without XDG Desktop Portal.
-    QDBusConnection = QDBusMessage = QDBusPendingCallWatcher = QDBusPendingReply = None
+    QDBusConnection = QDBusMessage = QDBusPendingCallWatcher = None
 
 
 _PORTAL = "org.freedesktop.portal.Desktop"
@@ -116,7 +118,7 @@ class PortalCapture(QObject):
             operation.watcher = None
             operation.dispatching = True
             try:
-                callback(QDBusPendingReply(done))
+                callback(completed_reply(done))
             except Exception as error:
                 self._terminate(operation, "failed", f"Screenshot portal failed: {error}")
             finally:
@@ -185,7 +187,7 @@ class PortalCapture(QObject):
                 operation.closes.discard(done)
                 # An early UnknownObject is expected when Screenshot has not
                 # returned yet. Only the post-reply Close determines cleanup.
-                if final and QDBusPendingReply(done).isError():
+                if final and completed_reply(done).isError():
                     _cleanup_uncertain = True
                 done.deleteLater()
                 self._maybe_cleanup(operation)

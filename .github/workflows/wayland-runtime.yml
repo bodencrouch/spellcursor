@@ -36,9 +36,16 @@ jobs:
             if ! modinfo vgem >/dev/null 2>&1 || ! modinfo vkms >/dev/null 2>&1; then
               sudo apt-get install -y "linux-modules-extra-$(uname -r)"
             fi
-            sudo modprobe vkms
+            # Reserve card0 only when the VM has no existing display device.
+            if [ ! -e /dev/dri/card0 ]; then
+              sudo modprobe vkms
+            fi
             sudo modprobe vgem
             sudo udevadm settle
+            mkdir -p runtime-evidence
+            for node in /dev/dri/card[0-9]*; do
+              echo "$node $(readlink -f "/sys/class/drm/$(basename "$node")/device")"
+            done | tee runtime-evidence/software-drm-topology.txt
             software_device="$(readlink -f /sys/class/drm/card1/device)"
             case "$software_device" in
               */vgem|*/vgem.*) ;;

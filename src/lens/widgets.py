@@ -1,7 +1,7 @@
 """Native snapshot selection in physical source-image pixels."""
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
-from PySide6.QtWidgets import QLabel, QWidget, QListWidget
+from qtpy.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from qtpy.QtGui import QColor, QImage, QPainter, QPen
+from qtpy.QtWidgets import QLabel, QWidget, QListWidget
 from .model import PixelRect
 
 

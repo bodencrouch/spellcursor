@@ -72,8 +72,8 @@ def test_multiple_scopes_fail_closed():
 def test_worker_stop_restart_serializes_and_discards_old_result():
     import threading
     import time
-    from PySide6.QtCore import QCoreApplication
-    from PySide6.QtTest import QTest
+    from qtpy.QtCore import QCoreApplication
+    from qtpy.QtTest import QTest
     from lens.accessibility import AccessibilityCapture, _RUNNING
     app = QCoreApplication.instance() or QCoreApplication([])
     entered, release = threading.Event(), threading.Event()
@@ -112,8 +112,8 @@ def test_worker_stop_restart_serializes_and_discards_old_result():
 def test_deleted_owner_does_not_destroy_running_worker():
     import threading
     import time
-    from PySide6.QtCore import QCoreApplication
-    from PySide6.QtTest import QTest
+    from qtpy.QtCore import QCoreApplication
+    from qtpy.QtTest import QTest
     from shiboken6 import delete
     from lens.accessibility import AccessibilityCapture, _RUNNING
     app = QCoreApplication.instance() or QCoreApplication([])
@@ -136,6 +136,7 @@ def test_deleted_owner_does_not_destroy_running_worker():
 
 def test_allow_inactive_keeps_showing_guard(monkeypatch):
     import sys
+    import lens.accessibility as accessibility
     app = tree()
     visible = { 'showing' }
     states = SimpleNamespace(contains=lambda state: state in visible)
@@ -150,6 +151,9 @@ def test_allow_inactive_keeps_showing_guard(monkeypatch):
                             Text=SimpleNamespace(get_text=lambda node, start, end: node.get_text(start, end)))
     monkeypatch.setitem(sys.modules, 'gi', SimpleNamespace(require_version=lambda *_: None))
     monkeypatch.setitem(sys.modules, 'gi.repository', SimpleNamespace(Atspi=atspi))
+    class Bus:
+        def close_sync(self, *_): pass
+    monkeypatch.setattr(accessibility, '_open_accessibility_bus', lambda: Bus())
     assert read_snapshot()['messages'] == []
     assert len(read_snapshot(allow_inactive=True)['messages']) == 2
     visible.add('iconified')
@@ -160,8 +164,8 @@ def test_allow_inactive_keeps_showing_guard(monkeypatch):
 
 def test_allow_inactive_callback_is_sampled_on_owner_thread():
     import time
-    from PySide6.QtCore import QCoreApplication, QThread
-    from PySide6.QtTest import QTest
+    from qtpy.QtCore import QCoreApplication, QThread
+    from qtpy.QtTest import QTest
     from lens.accessibility import AccessibilityCapture, _RUNNING
     app = QCoreApplication.instance() or QCoreApplication([])
     sampled, values = [], []
@@ -223,5 +227,8 @@ def test_native_helper_response_failures_reap_and_recover(monkeypatch):
         assert children[-1].poll() is not None
     assert module._isolated_snapshot(lambda: False, True, 'up') == snapshot
     assert all(child.poll() is not None for child in children)
-    assert all(command[-3:] == ['--capture-worker', '--allow-inactive', '--scroll-up']
-               for command in commands)
+    for command in commands:
+        assert command[command.index('--capture-worker'):] == [
+            '--capture-worker', '--adapter', 'discord',
+            '--timeout', str(module.DEFAULT_READ_TIMEOUT),
+            '--allow-inactive', '--scroll-up']

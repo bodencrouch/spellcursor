@@ -2,10 +2,10 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QAccessible, QFont, QImage, QPainter
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QToolButton
+from qtpy.QtCore import QObject, QPoint, Qt, Signal
+from qtpy.QtGui import QAccessible, QFont, QImage, QPainter
+from qtpy.QtTest import QTest
+from qtpy.QtWidgets import QApplication, QMessageBox, QPushButton, QToolButton
 from lens.app import LensController
 from lens.model import PixelRect, RecognizedRow
 

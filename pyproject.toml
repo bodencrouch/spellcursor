@@ -6,7 +6,14 @@ build-backend = "setuptools.build_meta"
 name = "kde-lens"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["PySide6>=6.8"]
+dependencies = ["qtpy>=2.4"]
+
+[project.optional-dependencies]
+linux-window = ["python-xlib>=0.33,<0.34"]
+linux-portal = ["dbus-fast>=3.1.2,<4"]
+pyside6 = ["PySide6>=6.8"]
+pyqt6 = ["PyQt6>=6.6"]
+pyqt5 = ["PyQt5>=5.15.10"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
@@ -14,6 +21,13 @@ testpaths = ["tests"]
 
 [project.scripts]
 lens = "lens.app:main"
+lens-accessibility = "lens.frozen_overlay:main"
+lens-live = "lens.live_overlay:main"
 
 [tool.setuptools.package-data]
 lens = ["assets/*.json"]
+lens_extensions = ["bundled/extensions/*/manifest.json"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["lens", "lens.*", "lens_extensions", "lens_extensions.*"]

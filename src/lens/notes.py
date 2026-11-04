@@ -1,12 +1,14 @@
 """Private, message-linked reflection and cross-conversation retrieval."""
+import base64
 import json
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from qtpy.QtCore import Qt, Signal
+from qtpy.QtGui import QPixmap
+from qtpy.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QPlainTextEdit, QVBoxLayout)
+    QPushButton, QPlainTextEdit, QScrollArea, QVBoxLayout)
 
 from .archive import PAGE_SIZE, save_text
 from .journal import normalized_tags, _observation_time
@@ -14,19 +16,38 @@ from .journal import normalized_tags, _observation_time
 
 def export_notes(journal):
     notes = []
+    scopes = set()
+    source_identity = {}
     for record in journal.annotations():
         basis = journal.versions([record['basis_version_id']])[0]
+        source_identity[(record['scope'], record['message_id'])] = (
+            basis['source'], basis['identity'], basis['observed_at'])
         notes.append(dict(conversation=record['scope'],messageId=record['message_id'],
             basis=dict(author=basis['author'],sourceTime=basis['source_time'],text=basis['text']),
             notes=record['notes'],analysis=record['analysis'],currentFocus=record['focus'],
             parkedThoughts=record['parked'],tags=record['tags'],
             updatedAt=_observation_time(record['updated_at']).isoformat(timespec='milliseconds').replace('+00:00','Z')))
-    return json.dumps({'schema':'lens-notes-v1','notes':notes},ensure_ascii=False,indent=2)
+        if basis['source'] == 'screenshot-ocr':
+            scopes.add(record['scope'])
+    evidence = journal.capture_evidences(scopes)
+    archive = {'schema':'lens-notes-v2', 'notes':notes,
+               'capture_evidence': [dict(scope=item['scope'],
+                   png_base64=base64.b64encode(item['png']).decode('ascii'),
+                   sha256=item['sha256'], width=item['width'], height=item['height'],
+                   captured_at=item['captured_at']) for item in evidence]}
+    for note in notes:
+        source, identity, observed_at = source_identity[(note['conversation'], note['messageId'])]
+        note['basis'].update(source=source, identity=identity, observedAt=observed_at)
+    return json.dumps(archive,ensure_ascii=False,indent=2)
 
 
 def import_notes(journal, text):
     data=json.loads(text)
-    if not isinstance(data,dict) or set(data)!={'schema','notes'} or data['schema']!='lens-notes-v1' or not isinstance(data['notes'],list):
+    if (not isinstance(data,dict) or not isinstance(data.get('schema'),str)
+            or not isinstance(data.get('notes'),list)
+            or (data['schema']=='lens-notes-v1' and set(data)!={'schema','notes'})
+            or (data['schema']=='lens-notes-v2' and set(data)!={'schema','notes','capture_evidence'})
+            or data['schema'] not in ('lens-notes-v1','lens-notes-v2')):
         raise ValueError('unsupported notes archive')
     required={'conversation','messageId','basis','notes','analysis','currentFocus','parkedThoughts','tags','updatedAt'}
     seen=set();incoming=[];observations=[]
@@ -37,8 +58,12 @@ def import_notes(journal, text):
         if any(not isinstance(record[f],str) for f in required-{'basis','tags'}):
             raise ValueError('note fields must be strings')
         basis=record['basis']
-        if not isinstance(basis,dict) or set(basis)!={'author','sourceTime','text'} or any(not isinstance(v,str) for v in basis.values()):
+        basis_fields = ({'author','sourceTime','text'} if data['schema']=='lens-notes-v1'
+                        else {'author','sourceTime','text','source','identity','observedAt'})
+        if not isinstance(basis,dict) or set(basis)!=basis_fields or any(not isinstance(v,str) for v in basis.values()):
             raise ValueError('invalid note basis')
+        observed_at = record['updatedAt'] if data['schema']=='lens-notes-v1' else basis['observedAt']
+        _observation_time(observed_at)
         stamp=_observation_time(record['updatedAt']).isoformat(timespec='milliseconds').replace('+00:00','Z')
         if stamp!=record['updatedAt']:
             raise ValueError('note date must use UTC milliseconds')
@@ -47,15 +72,26 @@ def import_notes(journal, text):
             raise ValueError('invalid or duplicate note identity/tags')
         seen.add(key)
         if key in existing:
-            if existing[key]!=record:
+            current = existing[key]
+            if data['schema']=='lens-notes-v1':
+                current = dict(current)
+                current['basis'] = {field:value for field,value in current['basis'].items()
+                                    if field in {'author','sourceTime','text'}}
+            if current!=record:
                 raise ValueError('conflicting annotation; existing note preserved')
             continue
         version_id=str(uuid.uuid4())
         observations.append(dict(version_id=version_id,scope=key[0],message_id=key[1],text=basis['text'],
-            author=basis['author'],source_time=basis['sourceTime'],source='notes-import',identity='imported',observed_at=record['updatedAt']))
+            author=basis['author'],source_time=basis['sourceTime'],
+            source=basis.get('source','notes-import'),identity=basis.get('identity','imported'),
+            observed_at=observed_at))
         incoming.append(dict(scope=key[0],message_id=key[1],basis_version_id=version_id,notes=record['notes'],analysis=record['analysis'],
             focus=record['currentFocus'],parked=record['parkedThoughts'],tags=record['tags'],updated_at=record['updatedAt']))
-    journal.import_json(json.dumps({'schema_version':2,'observations':observations,'annotations':incoming}))
+    if data['schema']=='lens-notes-v2':
+        journal.import_json(json.dumps({'schema_version':4,'observations':observations,
+            'annotations':incoming,'capture_evidence':data['capture_evidence']}))
+    else:
+        journal.import_json(json.dumps({'schema_version':2,'observations':observations,'annotations':incoming}))
     return len(incoming)
 
 
@@ -74,9 +110,17 @@ class NoteEditor(QDialog):
         source.setAccessibleName('Captured message basis')
         source.setPlainText(f"{self.basis['author']} · {self.basis['source_time']}\n{self.basis['text']}")
         layout.addWidget(source)
-        reference=QLabel(f'Conversation: {self.scope}\nMessage: {self.message_id}\nCaptured version: {self.basis["version_id"]}')
+        reference=QLabel(f'Conversation or capture: {self.scope}\nItem identity: {self.message_id}\n'
+                         f'Source: {self.basis["source"]} · Identity basis: {self.basis["identity"]}\n'
+                         f'Captured version: {self.basis["version_id"]}')
         reference.setTextFormat(Qt.PlainText);reference.setWordWrap(True);reference.setTextInteractionFlags(Qt.TextSelectableByMouse|Qt.TextSelectableByKeyboard)
         layout.addWidget(reference)
+        evidence = journal.capture_evidence(self.scope) if self.basis['source'] == 'screenshot-ocr' else None
+        if evidence:
+            self.source_image = QPushButton('View saved source crop')
+            self.source_image.setAccessibleName('View the persisted screenshot crop for this OCR item')
+            self.source_image.clicked.connect(lambda *_: self.view_source_crop(evidence))
+            layout.addWidget(self.source_image)
         hint=QLabel('Your analysis is an interpretation, not a fact about the other person. Nothing here is sent to Discord.')
         hint.setWordWrap(True);layout.addWidget(hint)
         form=QFormLayout();layout.addLayout(form)
@@ -93,6 +137,28 @@ class NoteEditor(QDialog):
         self.status=QLabel();self.status.setTextFormat(Qt.PlainText);self.status.setWordWrap(True);layout.addWidget(self.status)
         buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Close)
         buttons.accepted.connect(self.save);buttons.rejected.connect(self.reject);layout.addWidget(buttons)
+
+    def view_source_crop(self, evidence):
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(bytes(evidence['png']), 'PNG'):
+            QMessageBox.warning(self, 'Source crop unavailable',
+                                'The saved image could not be decoded. Your notes remain unchanged.')
+            return
+        preview = QDialog(self)
+        preview.setWindowTitle('Saved source crop · screenshot OCR')
+        layout = QVBoxLayout(preview)
+        image = QLabel()
+        image.setAccessibleName('Saved source screenshot crop')
+        image.setPixmap(pixmap)
+        scroll = QScrollArea()
+        scroll.setWidget(image)
+        layout.addWidget(scroll)
+        screen = self.screen()
+        available = screen.availableGeometry() if screen else None
+        width = min(pixmap.width() + 28, available.width() - 40 if available else 1000)
+        height = min(pixmap.height() + 48, available.height() - 80 if available else 720)
+        preview.resize(max(320, width), max(240, height))
+        preview.exec()
 
     def values(self):
         return dict(notes=self.notes.toPlainText(),analysis=self.analysis.toPlainText(),focus=self.focus.text(),
@@ -151,7 +217,7 @@ class NotesWindow(QDialog):
             if not append:self.records.clear()
             for record in records[:PAGE_SIZE]:
                 basis=self.journal.versions([record['basis_version_id']])[0]
-                item=QListWidgetItem(f"{basis['author']} · {basis['text'][:160]}\n{record['focus'] or record['notes'][:120]}\nTags: {', '.join(record['tags'])}\nConversation: {record['scope']}",self.records)
+                item=QListWidgetItem(f"{basis['author']} · {basis['text'][:160]}\n{record['focus'] or record['notes'][:120]}\nTags: {', '.join(record['tags'])}\nConversation or capture: {record['scope']}\nSource: {basis['source']} · identity: {basis['identity']}",self.records)
                 item.setData(Qt.UserRole,record)
             self.more.setEnabled(len(records)>PAGE_SIZE)
             self.status.setText(f'{self.records.count()} notes shown across conversations. Analysis and parked thoughts remain private.')
@@ -170,9 +236,9 @@ class NotesWindow(QDialog):
         except Exception as error:self.status.setText(f'Could not open note: {error}')
 
     def export(self):
-        path,_=QFileDialog.getSaveFileName(self,'Export all notes (includes captured message text)','lens-notes.json','JSON notes (*.json)')
+        path,_=QFileDialog.getSaveFileName(self,'Export notes (includes captured text and saved OCR source crops)','lens-notes.json','JSON notes (*.json)')
         if path:
-            try:save_text(path,export_notes(self.journal),protected_path=self.journal.path);self.status.setText('Exported all notes and their captured message text.')
+            try:save_text(path,export_notes(self.journal),protected_path=self.journal.path);self.status.setText('Exported notes, captured message text and any saved OCR source crops.')
             except Exception as error:self.status.setText(f'Export failed: {error}')
 
     def import_file(self):

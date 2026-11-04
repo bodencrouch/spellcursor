@@ -3,8 +3,8 @@ import os
 from pathlib import Path
 import tempfile
 
-from PySide6.QtCore import QMimeData, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog,
+from qtpy.QtCore import QMimeData, Qt, Signal
+from qtpy.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog,
                               QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                               QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
@@ -38,6 +38,7 @@ def save_text(path, text, protected_path=None):
 class ArchiveWindow(QDialog):
     selection_changed = Signal(object)
     note_requested = Signal(object)
+    erase_requested = Signal()
 
     def __init__(self, journal, parent=None):
         super().__init__(parent)
@@ -50,6 +51,11 @@ class ArchiveWindow(QDialog):
         self.filter.setAccessibleName('Filter local history')
         self.filter.setPlaceholderText('Filter text, author, source or timestamp')
         layout.addWidget(self.filter)
+        self.capture_status = QLabel()
+        self.capture_status.setWordWrap(True)
+        self.capture_status.setAccessibleName('Capture coverage status')
+        self.capture_status.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        layout.addWidget(self.capture_status)
         self.records = QListWidget()
         self.records.setAccessibleName('Stored observations and revisions')
         self.records.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -60,7 +66,17 @@ class ArchiveWindow(QDialog):
         layout.addWidget(self.load_more_button)
         actions = QHBoxLayout()
         self.format = QComboBox()
-        self.format.addItems(['TXT', 'HTML', 'CSV', 'JSON'])
+        self.format.addItems(['TXT', 'HTML', 'CSV', 'JSON',
+                              'JSON + private notes', 'JSON + notes + OCR crop'])
+        for index, value in enumerate(('txt', 'html', 'csv', 'json',
+                                       'json-notes', 'json-notes-crop')):
+            self.format.setItemData(index, value)
+        self.format.setItemData(4,
+            'Includes private notes, analysis, focus, parked thoughts, tags and observed revisions.',
+            Qt.ToolTipRole)
+        self.format.setItemData(5,
+            'Also includes saved screenshot crop pixels. A crop may show surrounding, unselected content.',
+            Qt.ToolTipRole)
         self.format.setAccessibleName('Selected export format')
         actions.addWidget(self.format)
         self.copy_button = QPushButton('Copy selected')
@@ -79,6 +95,9 @@ class ArchiveWindow(QDialog):
             button.clicked.connect(callback)
             archive_actions.addWidget(button)
         layout.addLayout(archive_actions)
+        erase_button = QPushButton('Erase all local Lens history…')
+        erase_button.clicked.connect(self.erase_requested.emit)
+        layout.addWidget(erase_button)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
@@ -87,9 +106,24 @@ class ArchiveWindow(QDialog):
         layout.addWidget(self.status)
         self.filter.textChanged.connect(self.refresh)
         self.records.itemSelectionChanged.connect(self._selection_changed)
-        self.copy_button.clicked.connect(lambda: self.copy_selected(self.format.currentText()))
+        self.copy_button.clicked.connect(lambda: self.copy_selected(self.format.currentData()))
         self.save_button.clicked.connect(self.save_selected)
+        self.refresh_capture_status()
         self.refresh()
+
+    def refresh_capture_status(self):
+        sessions = self.journal.capture_sessions(1)
+        if not sessions:
+            self.capture_status.setText('Capture coverage: no session recorded yet.')
+            return
+        item = sessions[0]
+        state = 'active' if not item['ended_at'] else item['status']
+        checked = item['last_checked_at'] or 'not checked yet'
+        visible = item['last_visible_at'] or 'no visible message rows observed'
+        completeness = 'complete tree' if item['complete'] else 'partial or unavailable tree'
+        self.capture_status.setText(
+            f"Capture coverage · {state} · {item['visible_rows']} rows in last view · {completeness} · "
+            f"checked {checked} · last visible rows {visible}")
 
     def refresh(self, *_, append=False):
         try:
@@ -158,6 +192,10 @@ class ArchiveWindow(QDialog):
             self.status.setText(f'Could not preserve selection; previous selection restored: {error}')
 
     def export_selected(self, format):
+        if format in ('json-notes', 'json-notes-crop'):
+            return self.journal.export_selection(self._selected_records(),
+                include_annotations=True,
+                include_capture_evidence=format == 'json-notes-crop')
         return export_records(self._selected_records(), format)
 
     def copy_selected(self, format='txt'):
@@ -184,9 +222,14 @@ class ArchiveWindow(QDialog):
                 self.status.setText(f'Save failed: {error}')
 
     def save_selected(self):
-        format = self.format.currentText().lower()
-        self._save('Save selected observations', f'selected.{format}', format,
-                   lambda: self.export_selected(format))
+        export_type = self.format.currentData()
+        format = 'json' if export_type.startswith('json') else export_type
+        title = ('Save selected observations with private notes'
+                 if export_type == 'json-notes' else
+                 'Save selected observations with private notes and OCR crop'
+                 if export_type == 'json-notes-crop' else 'Save selected observations')
+        self._save(title, f'selected.{format}', format,
+                   lambda: self.export_selected(export_type))
 
     def export_archive(self):
         self._save('Export full archive', 'archive.json', 'json',

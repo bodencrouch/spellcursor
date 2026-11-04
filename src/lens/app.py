@@ -4,16 +4,19 @@ import os
 import uuid
 import sqlite3
 from pathlib import Path
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QMimeData, QTimer, Qt
-from PySide6.QtGui import QFont, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
+from qtpy.QtCore import QByteArray, QBuffer, QIODevice, QMimeData, QStandardPaths, QTimer, Qt
+from qtpy.QtGui import QFont, QImage, QPainter, QPixmap
+from qtpy.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QScrollArea,
     QSpinBox, QSplitter, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget)
 from .capture import PortalCapture
-from .model import LensModel, PixelRect
+from .model import LensModel, PixelRect, RecognizedRow
 from .ocr import TesseractOcr
+from .notes import NotesWindow
+from .journal import Journal
 from .theme import apply_theme
 from .widgets import MoveHandle, RowList, SnapshotCanvas
+from .selected_text_action import SelectedTextAction
 
 
 def button(text, action, primary=False):
@@ -123,7 +126,16 @@ class ReviewWindow(QWidget):
         row_actions.addWidget(button("Toggle focused row", owner.toggle_row), 0, 1)
         row_actions.addWidget(button("Extend to focused row", owner.extend_rows), 1, 0, 1, 2)
         row_actions.addWidget(button("Add selected", owner.add_selected, True), 2, 0, 1, 2)
+        self.save_notes = button("Save selected + crop for Notes & tags", owner.save_selected_for_notes)
+        self.save_notes.setToolTip("Keep the reviewed OCR rows and their selected source pixels in the private local journal.")
+        self.save_notes.setEnabled(owner.journal is not None and bool(owner.model.selected_indices))
+        row_actions.addWidget(self.save_notes, 3, 0, 1, 2)
+        self.notes_library = button("Open Notes & tags", owner.open_notes)
+        self.notes_library.setEnabled(owner.journal is not None)
+        row_actions.addWidget(self.notes_library, 4, 0, 1, 2)
         side.addLayout(row_actions)
+        self.selected_text_action = SelectedTextAction(self)
+        side.addWidget(self.selected_text_action)
         self.splitter.addWidget(self.recognition_panel)
         self.recognition_panel.hide()
         self.splitter.setSizes([520, 320])
@@ -177,6 +189,10 @@ class ReviewWindow(QWidget):
         layout.addWidget(panel)
         return toggle, panel
 
+    def closeEvent(self, event):
+        self.selected_text_action.invalidate()
+        super().closeEvent(event)
+
     def update_focus(self, *_):
         self.canvas.focus_height = self.focus_size.value() if self.focus_check.isChecked() else 0
         self.canvas.focus_y = self.canvas.height() * self.focus_position.value() / 100
@@ -188,9 +204,11 @@ class ReviewWindow(QWidget):
 
 
 class LensController(QWidget):
-    def __init__(self, capture=None, ocr=None, *, standalone=True):
+    def __init__(self, capture=None, ocr=None, *, standalone=True, journal=None, owns_journal=False):
         super().__init__()
         self.standalone = standalone
+        self.journal = journal
+        self._owns_journal = owns_journal
         self.model = LensModel()
         self.capture = capture or PortalCapture(parent=self)
         self.ocr = ocr or TesseractOcr(parent=self)
@@ -220,6 +238,7 @@ class LensController(QWidget):
         layout.addWidget(self.controller_status)
         self.resize(320, 240)
         self.review = ReviewWindow(self)
+        self.notes_window = NotesWindow(journal) if journal is not None else None
         self.review.canvas.crop_changed.connect(self.crop_changed)
         self.capture.image_ready.connect(self._image_ready)
         self.capture.cancelled.connect(lambda: self._capture_finished("Capture cancelled"))
@@ -247,6 +266,7 @@ class LensController(QWidget):
         self.review.raise_()
 
     def capture_screen(self):
+        self.review.selected_text_action.invalidate()
         if self._capturing:
             return
         self._capturing = True
@@ -294,6 +314,7 @@ class LensController(QWidget):
         self.status("Frozen snapshot · select a region")
 
     def crop_changed(self, crop):
+        self.review.selected_text_action.invalidate()
         self.model.begin_recognition()
         self.ocr.cancel()
         self.model.set_recognized_rows(())
@@ -317,6 +338,7 @@ class LensController(QWidget):
         self.review.canvas.set_crop(PixelRect(x, y, max(1, min(width, image.width()-x)), max(1, min(height, image.height()-y))))
 
     def recognize(self):
+        self.review.selected_text_action.invalidate()
         canvas = self.review.canvas
         if canvas.crop is None:
             return
@@ -352,7 +374,10 @@ class LensController(QWidget):
         if len(indices) == 1:
             self._row_anchor = indices[0]
         self.review.canvas.row_bounds = [self.model.recognized_rows[i].source_bounds for i in indices]
+        self.review.save_notes.setEnabled(self.journal is not None and bool(indices))
         self.review.canvas.update()
+        self.review.selected_text_action.set_selection("\n".join(
+            self.model.recognized_rows[i].text for i in indices))
 
     def toggle_row(self):
         item = self.review.rows.currentItem()
@@ -392,6 +417,52 @@ class LensController(QWidget):
         self.review.canvas.selected_image().save(buffer, "PNG")
         self.model.add_selected(bytes(data))
         self.refresh_collection()
+
+    def save_selected_for_notes(self):
+        """Persist reviewed OCR rows as capture-scoped items, never as app message IDs."""
+        if self.journal is None:
+            self.status("Notes are unavailable in this snapshot session")
+            return
+        if not self.model.selected_indices:
+            self.status("Select recognized rows before saving notes")
+            return
+        crop = self.review.canvas.crop
+        if crop is None:
+            self.status("Choose a source crop before saving recognized rows")
+            return
+        scope = (f"screenshot:{self.capture_id}:crop:{crop.x},{crop.y},"
+                 f"{crop.width},{crop.height}")
+        try:
+            image = self.review.canvas.selected_image()
+            image_data = QByteArray()
+            buffer = QBuffer(image_data)
+            if not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "PNG"):
+                self.status("Could not encode the source crop; no rows or notes were saved")
+                return
+            buffer.close()
+            rows = [dict(message_id=f"row:{self.model.recognized_rows[index].row_id}",
+                          text=self.model.recognized_rows[index].text)
+                    for index in self.model.selected_indices]
+            saved = self.journal.save_captured_rows(
+                scope, rows, source="screenshot-ocr", identity="screenshot-crop-row",
+                source_crop_png=bytes(image_data))
+        except Exception as error:
+            self.status(f"Could not save captured rows; no partial selection was committed: {error}")
+            return
+        self.notes_window.refresh()
+        self.notes_window.show()
+        self.notes_window.raise_()
+        self.notes_window.activateWindow()
+        self.status(f"Saved {len(saved)} OCR row(s) and their source crop for Notes & tags")
+
+    def open_notes(self):
+        if self.notes_window is None:
+            self.status("Notes are available from the KDE overlay session")
+            return
+        self.notes_window.refresh()
+        self.notes_window.show()
+        self.notes_window.raise_()
+        self.notes_window.activateWindow()
 
     def remove_entries(self):
         indices = [self.review.entries.row(item) for item in self.review.entries.selectedItems()]
@@ -469,6 +540,7 @@ class LensController(QWidget):
             self.pinned.close()
 
     def clear(self):
+        self.review.selected_text_action.invalidate()
         self.capture_timer.stop()
         self._restore()
         self.capture.cancel()
@@ -483,21 +555,28 @@ class LensController(QWidget):
         self.status("Cleared · ready to capture")
 
     def closeEvent(self, event):
+        if self.notes_window is not None and not self.notes_window.close():
+            event.ignore()
+            return
         self.clear()
         self.review.close()
         event.accept()
+        if self._owns_journal and self.journal is not None:
+            self.journal.close()
         if self.standalone:
             QApplication.instance().quit()
 
 
 def self_test(application):
     """Exercise bundled native capture dependencies, storage, selection and OCR."""
+    import json
     import tempfile
     import gi
     gi.require_version('Atspi', '2.0')
     from gi.repository import Atspi
     from .desktop import DesktopLens
     from .journal import Journal
+    from .notes import NoteEditor, export_notes, import_notes
     assert Atspi.CoordType.SCREEN is not None
     with tempfile.TemporaryDirectory(prefix='lens-diagnostic-') as temporary:
         journal = Journal(Path(temporary) / 'observations.sqlite3')
@@ -513,10 +592,58 @@ def self_test(application):
         assert application.clipboard().text() == 'Original diagnostic'
         assert journal.latest('diagnostic', ['100'])[0]['text'] == 'Edited diagnostic'
         assert len(journal.observations()) == 2
+        edited = journal.latest('diagnostic', ['100'])[0]
+        journal.save_annotation('diagnostic', '100', edited['version_id'],
+                                notes='Synthetic accessibility note')
         surface.close()
         journal.close()
         journal = Journal(Path(temporary) / 'observations.sqlite3')
         assert journal.selected('diagnostic') == ['100']
+        crop = QImage(96, 48, QImage.Format_RGB32)
+        crop.fill(Qt.white)
+        capture_controller = LensController(journal=journal)
+        capture_controller.set_snapshot(crop)
+        scope = (f'screenshot:{capture_controller.capture_id}:crop:0,0,96,48')
+        capture_controller.model.set_recognized_rows((RecognizedRow(capture_controller.capture_id, 0,
+            'Reviewed OCR row', PixelRect(8, 12, 70, 18)),))
+        capture_controller.review.rows.addItem('Reviewed OCR row')
+        capture_controller.review.rows.item(0).setSelected(True)
+        assert capture_controller.model.selected_indices == (0,)
+        capture_controller.save_selected_for_notes()
+        captured = journal.latest(scope, ['row:0'])[0]
+        journal.save_annotation(scope, 'row:0', captured['version_id'], notes='Keep the source', tags=['visual'])
+        evidence = journal.capture_evidence(scope)
+        assert evidence and (evidence['width'], evidence['height']) == (96, 48)
+        archive = json.loads(journal.export_archive())
+        assert archive['schema_version'] == 4 and archive['capture_evidence'][0]['scope'] == scope
+        editor = NoteEditor(journal, journal.versions([captured['version_id']])[0])
+        assert editor.source_image.isEnabled()
+        QTimer.singleShot(0, lambda: application.activeModalWidget().accept()
+            if application.activeModalWidget() else None)
+        editor.view_source_crop(evidence)
+        editor.close()
+        capture_controller.close()
+        target = Journal(Path(temporary) / 'roundtrip.sqlite3')
+        target.import_json(json.dumps(archive))
+        assert target.capture_evidence(scope)['sha256'] == evidence['sha256']
+        notes_target = Journal(Path(temporary) / 'notes-roundtrip.sqlite3')
+        notes_text = export_notes(journal)
+        notes_archive = json.loads(notes_text)
+        assert notes_archive['schema'] == 'lens-notes-v2'
+        accessible_note = next(note for note in notes_archive['notes']
+                               if note['conversation'] == 'diagnostic')
+        assert accessible_note['basis']['source'] == edited['source']
+        assert accessible_note['basis']['identity'] == edited['identity']
+        assert accessible_note['basis']['observedAt'] == edited['observed_at']
+        assert import_notes(notes_target, notes_text) == 2
+        restored = notes_target.latest('diagnostic', ['100'])[0]
+        assert (restored['source'], restored['identity'], restored['observed_at']) == (
+            edited['source'], edited['identity'], edited['observed_at'])
+        assert notes_target.capture_evidence(scope)['sha256'] == evidence['sha256']
+        assert notes_target.latest(scope, ['row:0'])[0]['identity'] == 'screenshot-crop-row'
+        assert notes_target.latest(scope, ['row:0'])[0]['observed_at'] == captured['observed_at']
+        target.close()
+        notes_target.close()
         journal.close()
     image = QImage(900, 180, QImage.Format_RGB32)
     image.fill(Qt.white)
@@ -563,13 +690,15 @@ def self_test(application):
 
 
 def main():
+    from .bundled_extensions import DEFAULT_ADAPTER
     if '--capture-worker' in sys.argv:
         from .accessibility import capture_worker
         return capture_worker()
     if "--help" in sys.argv or "-h" in sys.argv:
-        print("usage: lens [--version | --self-test | --check-capture | --snapshot]\n\n"
+        print("usage: lens [--version | --self-test | --check-capture [--pid PID] | --snapshot]\n\n"
               "  --self-test      test local storage, selection, OCR and clipboard\n"
-              "  --check-capture  report Discord accessibility status without message text")
+              f"  --check-capture  report {DEFAULT_ADAPTER.display_name} accessibility status without message text\n"
+              f"  --pid PID        target one matching {DEFAULT_ADAPTER.display_name} process for diagnostics")
         return 0
     if "--version" in sys.argv:
         print("Lens 0.1.0")
@@ -582,14 +711,28 @@ def main():
     application.setApplicationName("Lens")
     apply_theme(application)
     if '--check-capture' in sys.argv:
-        from .accessibility import read_snapshot
-        snapshot = read_snapshot(allow_inactive=True)
+        from .accessibility import MAX_READ_TIMEOUT, read_snapshot
+        process_id = None
+        if '--pid' in sys.argv:
+            index = sys.argv.index('--pid')
+            try:
+                process_id = int(sys.argv[index + 1])
+                if process_id < 1:
+                    raise ValueError
+            except (IndexError, ValueError):
+                print('Invalid accessibility process filter', flush=True)
+                return 2
+        snapshot = read_snapshot(allow_inactive=True, process_id=process_id,
+                                 timeout=MAX_READ_TIMEOUT)
         print(f"{snapshot['status']} · {len(snapshot['messages'])} exposed rows", flush=True)
         return 0 if snapshot['messages'] else 1
     if "--self-test" in sys.argv:
         return self_test(application)
     if '--snapshot' in sys.argv:
-        controller = LensController()
+        from .journal import Journal
+        controller = LensController(journal=Journal(
+            Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+            / 'observations.sqlite3'), owns_journal=True)
     else:
         from .desktop import DesktopLens
         application.setQuitOnLastWindowClosed(False)
@@ -603,3 +746,4 @@ def main():
             return 1
     controller.show()
     return application.exec()
+

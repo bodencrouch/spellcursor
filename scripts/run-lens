@@ -8,8 +8,8 @@ elif [ -x "$ROOT/.venv/bin/python" ]; then
 else
     PYTHON="/usr/bin/python3"
 fi
-if ! "$PYTHON" -c 'import PySide6' 2>/dev/null; then
-    echo "Lens requires Python 3.11+ and PySide6. Install python3-pyside6 or use the AppImage." >&2
+if ! "$PYTHON" -c 'import qtpy; from qtpy.QtWidgets import QApplication; print(qtpy.API_NAME)' >/dev/null 2>&1; then
+    echo "Lens requires Python 3.11+, QtPy, and a supported Qt binding (PySide6, PyQt6, or PyQt5)." >&2
     exit 1
 fi
 if [ "${1:-}" != "--help" ] && [ "${1:-}" != "--version" ] && ! command -v tesseract >/dev/null; then

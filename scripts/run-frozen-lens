@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+if [ "${1:-}" = "--help" ]; then
+    echo 'Usage: run-frozen-lens [--x11]'
+    echo '--x11 explicitly selects full-desktop X11 capture without a system picker; never an automatic fallback.'
+    echo 'Launch the floating Lens control. No screenshot is requested until you click the explicit capture button.'
+    echo 'Review uses frozen pixels, local OCR and separately approved selected-text extensions.'
+    exit 0
+fi
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--x11" ]; }; then
+    echo 'Unexpected arguments. Use --help.' >&2
+    exit 2
+fi
+if [ -n "${LENS_PYTHON:-}" ]; then
+    PYTHON="$LENS_PYTHON"
+elif [ -x "$ROOT/.venv/bin/python" ]; then
+    PYTHON="$ROOT/.venv/bin/python"
+else
+    PYTHON="/usr/bin/python3"
+fi
+if ! "$PYTHON" -c 'import qtpy; from qtpy.QtWidgets import QApplication' >/dev/null 2>&1; then
+    echo 'Lens requires Python 3.11+, QtPy and a supported Qt binding.' >&2
+    exit 1
+fi
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m lens.frozen_overlay "$@"

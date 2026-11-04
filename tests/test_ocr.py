@@ -1,9 +1,9 @@
 import shutil
 import time
 
-from PySide6.QtCore import QCoreApplication
-from PySide6.QtGui import QColor, QFont, QImage, QPainter
-from PySide6.QtWidgets import QApplication
+from qtpy.QtCore import QCoreApplication
+from qtpy.QtGui import QColor, QFont, QImage, QPainter
+from qtpy.QtWidgets import QApplication
 
 from lens.model import PixelRect
 from lens.ocr import TesseractOcr, parse_tsv

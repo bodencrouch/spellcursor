@@ -1,9 +1,9 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtCore import QObject, Signal, Qt, QRectF, QPointF
-from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtGui import QCloseEvent
-from PySide6.QtTest import QTest
+from qtpy.QtCore import QObject, Signal, Qt, QRectF, QPointF
+from qtpy.QtWidgets import QApplication, QMessageBox
+from qtpy.QtGui import QCloseEvent, QCursor, QImage, QPainter
+from qtpy.QtTest import QTest
 from lens.desktop import DesktopLens
 from lens.journal import Journal
 
@@ -15,6 +15,28 @@ class Source(QObject):
     def start(self): pass
     def stop(self): pass
     def request_scroll(self, direction): pass
+
+def test_deleting_animating_surface_disconnects_mask_callback(tmp_path, monkeypatch):
+    import sys
+    import traceback
+    from qtpy.QtCore import QCoreApplication, QEvent
+    failures = []
+    monkeypatch.setattr(sys, 'excepthook', lambda *error: failures.append(''.join(traceback.format_exception(*error))))
+    journal = Journal(tmp_path / 'deleted.sqlite3')
+    surface = DesktopLens(journal=journal, source=Source())
+    surface.animation.setDuration(10000)
+    surface.animation.setStartValue(QRectF(10, 10, 46, 46))
+    surface.animation.setEndValue(QRectF(20, 20, 46, 46))
+    surface.animation.start()
+    # Stop/release ordinary resources, then exercise destruction with an active
+    # child animation. Its stateChanged signal must not call a deleted widget.
+    surface.close()
+    surface.animation.start()
+    surface.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    APP.processEvents()
+    assert failures == []
+    journal.close()
 
 def test_live_backup_selection_and_unload(tmp_path):
     journal = Journal(tmp_path / 'live.sqlite3')
@@ -44,6 +66,7 @@ def test_live_backup_selection_and_unload(tmp_path):
 def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
     journal = Journal(tmp_path / 'geometry.sqlite3')
     surface = DesktopLens(journal=journal, source=Source())
+    surface.start_capture()
     surface.resize(700, 400)  # A compositor can reserve taskbar space.
     surface.accept_snapshot(dict(scope='sample',complete=True,messages=[
         dict(id='1',text='First',bounds=[50,50,300,60]),
@@ -56,7 +79,7 @@ def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
     surface.set_selected(['1'])
     QTest.keyClick(surface.handles[1], Qt.Key_Down)
     assert surface.selected_ids == ('1','2')
-    from PySide6.QtCore import QEvent
+    from qtpy.QtCore import QEvent
     edge = surface.handles[1]
     QTest.mousePress(edge, Qt.LeftButton)
     assert surface._drag
@@ -93,11 +116,35 @@ def test_failed_observation_stays_pending_until_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: None)
     event = QCloseEvent()
     surface.closeEvent(event)
-    assert not event.isAccepted() and len(surface._pending_observations) == 1
+    assert event.isAccepted()
+    # Closing is safe because the failed write remains in the durable queue.
+    # A closed host's SQLite spool must never be reused for retry.
+    from lens.spool import ObservationSpool
+    queued = ObservationSpool(surface._spool_path)
+    assert len(queued) == 1
+    queued.close()
     monkeypatch.setattr(journal, 'observe', observe)
+    surface = DesktopLens(journal=journal, source=Source())
     surface.start_capture()
     assert surface.running and not surface._pending_observations
     assert journal.latest('sample',['1'])[0]['text'] == 'Keep this'
+    surface.close()
+    journal.close()
+
+def test_explicit_pause_discards_late_snapshot_until_restart(tmp_path):
+    journal = Journal(tmp_path / 'paused.sqlite3')
+    surface = DesktopLens(journal=journal, source=Source())
+    snapshot = dict(scope='sample', complete=True, messages=[
+        dict(id='1', text='Late snapshot', bounds=[50,50,300,60])])
+    surface.pause_capture()
+    surface.accept_snapshot(snapshot)
+    assert not surface.targets
+    assert journal.latest('sample', ['1']) == []
+    surface.pause_capture()  # Repeated pause remains inert.
+    surface.start_capture()
+    surface.accept_snapshot(snapshot)
+    assert surface.targets
+    assert journal.latest('sample', ['1'])[0]['text'] == 'Late snapshot'
     surface.close()
     journal.close()
 
@@ -154,6 +201,7 @@ def test_selection_write_failure_restores_visible_selection_and_scope_loading(tm
     surface.accept_snapshot(snapshot('other'))
     assert not surface._loading and not surface.running
     monkeypatch.setattr(journal, 'set_selected', original)
+    surface.start_capture()
     surface.accept_snapshot(snapshot('other'))
     surface.set_selected(['2'])
     assert journal.selected('other') == ['2']
@@ -261,6 +309,69 @@ def test_free_drop_keeps_circle_at_drop_location(tmp_path):
     surface.close();journal.close()
 
 
+def test_dragging_across_unrecognized_space_preserves_saved_selection(tmp_path):
+    journal=Journal(tmp_path/'cross-window-drag.sqlite')
+    surface=DesktopLens(journal=journal,source=Source())
+    surface.reduced_motion=True;surface.resize(700,600);surface.show()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[
+        dict(id='1',text='Pinned',bounds=[50,80,240,60]),
+        dict(id='2',text='Provisional',bounds=[50,160,240,60])]))
+    surface.set_selected(['1'])
+    assert journal.selected('room')==['1']
+    start=QPointF(surface.active_rect().left()+5,surface.active_rect().top()+1).toPoint()
+    target=surface.screen_rect(surface.targets[1]['bounds']).center().toPoint()
+    outside=QPointF(650,520).toPoint()
+    QTest.mousePress(surface,Qt.LeftButton,pos=start)
+    QTest.mouseMove(surface,target)
+    assert surface.provisional_selection_ids()=={'2'}
+    assert surface.selected_ids==('1',)
+    assert journal.selected('room')==['1']
+    QTest.mouseMove(surface,outside)
+    QTest.mouseRelease(surface,Qt.LeftButton,pos=outside)
+    assert surface.selected_ids==('1',)
+    assert journal.selected('room')==['1']
+    surface.close();journal.close()
+
+
+def test_drop_on_recognized_foreign_element_preserves_message_selection(tmp_path, monkeypatch):
+    journal=Journal(tmp_path/'cross-app-drop.sqlite')
+    surface=DesktopLens(journal=journal,source=Source())
+    surface.reduced_motion=True;surface.resize(700,400);surface.show()
+    surface.accept_snapshot(dict(scope='room',complete=True,messages=[
+        dict(id='1',text='Pinned message',bounds=[50,80,240,60]),
+        dict(id='2',text='Another message',bounds=[50,160,240,60])]))
+    surface.set_selected(['1'])
+    selected_before=journal.selected('room')
+    point=QPointF(450,220)
+    target={'role':'button','name':'Open settings','description':'Settings button',
+            'bounds':[450,220,120,40]}
+    shown=[]
+    monkeypatch.setattr(surface,'show_element_actions',lambda element,position: shown.append((element,position)))
+    start=surface.active_rect().center().toPoint()
+    QTest.mousePress(surface,Qt.LeftButton,pos=start)
+    QTest.mouseMove(surface,point.toPoint())
+    QCursor.setPos(surface.mapToGlobal(point.toPoint()))
+    surface.accept_element(target)
+    assert surface._generic_target == target
+    assert surface.selected_ids == ('1',)
+    assert journal.selected('room') == selected_before == ['1']
+    rendered=QImage(surface.size(),QImage.Format_ARGB32_Premultiplied)
+    rendered.fill(Qt.transparent)
+    painter=QPainter(rendered);surface.render(painter,QPointF(0,0).toPoint());painter.end()
+    pinned=surface.run_rect([0])
+    pin_alpha=max(rendered.pixelColor(x,y).alpha()
+                  for x in range(max(0,round(pinned.left())-3),
+                                 min(rendered.width(),round(pinned.right())+4))
+                  for y in range(max(0,round(pinned.top())-3),
+                                 min(rendered.height(),round(pinned.bottom())+4)))
+    assert pin_alpha >= 160, 'the saved message wrap stays visible while probing another app'
+    QTest.mouseRelease(surface,Qt.LeftButton,pos=point.toPoint())
+    assert surface.selected_ids == ('1',)
+    assert journal.selected('room') == selected_before
+    assert shown and shown[0][0] == target
+    surface.close();journal.close()
+
+
 def test_stationary_edge_click_preserves_pinned_selection(tmp_path):
     journal=Journal(tmp_path/'edge-click.sqlite')
     surface=DesktopLens(journal=journal,source=Source())
@@ -276,7 +387,7 @@ def test_stationary_edge_click_preserves_pinned_selection(tmp_path):
 
 
 def test_magnify_toggle_detaches_documents_before_deferred_delete(tmp_path):
-    from PySide6.QtCore import QCoreApplication, QEvent
+    from qtpy.QtCore import QCoreApplication, QEvent
     journal=Journal(tmp_path/'reader-lifetime.sqlite')
     surface=DesktopLens(journal=journal,source=Source())
     surface.reduced_motion=True;surface.show()

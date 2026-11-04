@@ -199,6 +199,8 @@ class _Core:
             callback()
 
     def lost(self):
+        if self.dead:
+            return
         self.dead = True
         if self.bus is not None:
             self.bus.disconnect()
@@ -379,9 +381,7 @@ class _Core:
 
     async def shutdown(self):
         self.lost()
-        if self.bus is not None:
-            # Disappearance closes all sessions, including a late CreateSession.
-            self.bus.disconnect()
+        # lost() disconnects once; disappearance closes even late sessions.
         if self.disconnect_task is not None:
             try:
                 await asyncio.wait_for(asyncio.shield(self.disconnect_task), self.timeout)

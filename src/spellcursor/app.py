@@ -690,7 +690,6 @@ def self_test(application):
 
 
 def main():
-    from .bundled_extensions import DEFAULT_ADAPTER
     if '--capture-worker' in sys.argv:
         from .accessibility import capture_worker
         return capture_worker()
@@ -698,8 +697,10 @@ def main():
         print("usage: spellcursor [--version | --self-test | --check-capture [--pid PID] | --snapshot | --accessibility]\n\n"
               "  --accessibility  open capture/OCR tools with native Qt platform; no capture on launch\n"
               "  --self-test      test local storage, selection, OCR and clipboard\n"
-              f"  --check-capture  report {DEFAULT_ADAPTER.display_name} accessibility status without message text\n"
-              f"  --pid PID        target one matching {DEFAULT_ADAPTER.display_name} process for diagnostics")
+              "  --check-capture  report the selected source's accessibility status without message text\n"
+              "  --pid PID        target one matching source process for diagnostics\n"
+              "  --provider KEY   choose an installed message provider\n"
+              "  --list-providers list available message providers")
         return 0
     if "--version" in sys.argv:
         print("Spellcursor 0.1.0")
@@ -719,6 +720,22 @@ def main():
         control.closed.connect(application.quit)
         control.show()
         return application.exec()
+    from .bundled_extensions import compose_message_sources
+    from qtpy.QtCore import QSettings
+    app_data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+    catalog, providers, default_provider = compose_message_sources(app_data)
+    if '--list-providers' in sys.argv:
+        for key, provider in sorted(providers.items()):
+            print(f'{key} · {provider.display_name}')
+        return 0
+    provider_key = QSettings().value('messageProvider', default_provider, type=str)
+    if '--provider' in sys.argv:
+        index = sys.argv.index('--provider')
+        if index + 1 >= len(sys.argv) or sys.argv[index + 1] not in providers:
+            print('Message source is unavailable. Use --list-providers.', flush=True)
+            return 2
+        provider_key = sys.argv[index + 1]
+    provider = providers.get(provider_key)
     if '--check-capture' in sys.argv:
         from .accessibility import MAX_READ_TIMEOUT, read_snapshot
         process_id = None
@@ -731,7 +748,7 @@ def main():
             except (IndexError, ValueError):
                 print('Invalid accessibility process filter', flush=True)
                 return 2
-        snapshot = read_snapshot(allow_inactive=True, process_id=process_id,
+        snapshot = read_snapshot(adapter=provider, allow_inactive=True, process_id=process_id,
                                  timeout=MAX_READ_TIMEOUT)
         print(f"{snapshot['status']} · {len(snapshot['messages'])} exposed rows", flush=True)
         return 0 if snapshot['messages'] else 1
@@ -746,7 +763,9 @@ def main():
         from .desktop import DesktopSpellcursor
         application.setQuitOnLastWindowClosed(False)
         try:
-            controller = DesktopSpellcursor()
+            controller = DesktopSpellcursor(provider=provider, providers=providers, catalog=catalog)
+            if provider is None and provider_key:
+                controller.status('The saved message source is unavailable. Choose a source in Settings.')
         except (OSError, sqlite3.Error) as error:
             QMessageBox.critical(None, 'Local history unavailable',
                 'Spellcursor could not open its local history. Capture has not started. '

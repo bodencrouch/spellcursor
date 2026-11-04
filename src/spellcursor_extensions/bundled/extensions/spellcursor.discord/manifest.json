@@ -78,5 +78,35 @@
   "supported_apps": [
     "discord"
   ],
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "message_provider": {
+    "version": 1,
+    "key": "discord",
+    "display_name": "Discord",
+    "source_name": "discord-accessibility",
+    "identity_name": "exposed-channel-message-id",
+    "application_names": [
+      "Discord"
+    ],
+    "row_prefix": "chat-messages-",
+    "row_separator": "-",
+    "component_kinds": [
+      "digits",
+      "digits"
+    ],
+    "conversation_component": 0,
+    "message_component": 1,
+    "field_prefixes": {
+      "text": "message-content-",
+      "author": "message-username-",
+      "source_time": "message-timestamp-"
+    },
+    "viewport_roles": [
+      "scroll pane",
+      "list",
+      "section",
+      "panel",
+      "landmark"
+    ]
+  }
 }

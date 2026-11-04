@@ -121,7 +121,7 @@ class NoteEditor(QDialog):
             self.source_image.setAccessibleName('View the persisted screenshot crop for this OCR item')
             self.source_image.clicked.connect(lambda *_: self.view_source_crop(evidence))
             layout.addWidget(self.source_image)
-        hint=QLabel('Your analysis is an interpretation, not a fact about the other person. Nothing here is sent to Discord.')
+        hint=QLabel('Your analysis is an interpretation, not a fact about the other person. Nothing here is sent to the source application.')
         hint.setWordWrap(True);layout.addWidget(hint)
         form=QFormLayout();layout.addLayout(form)
         self.notes=QPlainTextEdit();self.analysis=QPlainTextEdit();self.focus=QLineEdit();self.parked=QPlainTextEdit();self.tags=QLineEdit()

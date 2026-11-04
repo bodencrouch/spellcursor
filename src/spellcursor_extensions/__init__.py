@@ -10,3 +10,8 @@ DEFAULT_MESSAGE_ADAPTER = 'discord'
 
 def bundled_message_adapters():
     return (DiscordMessageAdapter(),)
+
+# Shipped namespace reservations belong to the distribution, not the host.
+RESERVED_PACKAGE_IDS = frozenset({'spellcursor.accessibility', 'spellcursor.discord'})
+RESERVED_ACTION_IDS = frozenset({'spellcursor.accessibility.open-tools',
+    'spellcursor.discord.message-notes', 'spellcursor.discord.copy-selected', 'spellcursor.discord.export-selected'})

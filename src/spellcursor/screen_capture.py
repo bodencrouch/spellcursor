@@ -178,6 +178,7 @@ class PortalScreenshotOperation:
         capture.image_ready.connect(lambda image: self._finish("image", image))
         capture.cancelled.connect(lambda: self._finish("cancelled", None))
         capture.failed.connect(lambda message: self._finish("failed", message))
+        capture.cleanup_finished.connect(self._cleanup_finished)
         capture.capture(self._parent_window)
 
     def cancel(self) -> None:
@@ -189,15 +190,21 @@ class PortalScreenshotOperation:
                 capture.cancel()
         finally:
             self._finish("cancelled", None)
+        if capture is not None:
+            # Local invalidation is immediate, but asynchronous Close cannot
+            # promise the desktop chooser has gone away (including on exit).
+            raise RuntimeError("Cancelled locally; the desktop dialog may need closing")
 
     def _finish(self, outcome: str, value: Any) -> None:
         if self._finished:
             return
         self._finished = True
+        self._result(outcome, value)
+
+    def _cleanup_finished(self) -> None:
         capture, self._capture = self._capture, None
         if capture is not None:
             capture.deleteLater()
-        self._result(outcome, value)
 
 
 def x11_capability() -> CaptureCapability:

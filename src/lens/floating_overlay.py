@@ -13,6 +13,7 @@ from qtpy.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLay
 from lens.model import LensModel, PixelRect
 from lens.ocr import TesseractOcr
 from .overlay_extension_host import OverlayExtensionHost
+from .target_snapshot import NativeTargetGeometry, TargetSnapshot
 
 STYLE = """
 QWidget {color:#f2f5fa;font-family:'DejaVu Sans';font-size:12px;}
@@ -275,7 +276,7 @@ class FloatingLens(OverlayExtensionHost):
         super().showEvent(event)
         QTimer.singleShot(0,self.sync_scrim)
 
-    def target_snapshot(self):
+    def target_snapshot(self) -> TargetSnapshot | None:
         """Read existing native identity without creating/recreating a window."""
         target=self.target
         if target is None or not target.isVisible() or target.isMinimized():return None
@@ -287,7 +288,10 @@ class FloatingLens(OverlayExtensionHost):
         lens_rect=QRect(self.mapToGlobal(self.region().topLeft()),self.region().size())
         bounds=QRect(lens_rect);bounds.translate(-origin)
         if bounds.isEmpty() or not source_rect.contains(bounds):return None
-        return (target,window_id,screen,origin,source_rect,lens_rect,bounds)
+        return TargetSnapshot(
+            target=target, target_local_bounds=source_rect, selection_local_bounds=bounds,
+            native=NativeTargetGeometry(window_id=window_id, screen=screen,
+                target_global_origin=origin, selection_global_bounds=lens_rect))
 
     def capture_target(self):
         if self.busy or self._closed:return
@@ -297,15 +301,14 @@ class FloatingLens(OverlayExtensionHost):
         if snapshot is None:
             self.status.setText('Keep the entire outline inside the visible sample target.');return
         serial=self._capture_serial
-        self.capture_bounds=QRect(snapshot[-1]);self.busy=True
+        self.capture_bounds=QRect(snapshot.selection_local_bounds);self.busy=True
         self._pending_capture=(serial,self.model.generation,snapshot)
         self.recognize_button.setEnabled(False)
         self.hide();self.scrim.hide();self.target.raise_()
         QTimer.singleShot(150,lambda:self.capture_now(serial))
 
     def grab_target(self,snapshot):
-        target,window_id,screen,origin,source_rect,lens_rect,r=snapshot
-        return target.grab(r)  # Render only our owned QWidget, not screen pixels.
+        return snapshot.target.grab(snapshot.selection_local_bounds)  # Render only our owned QWidget, not screen pixels.
 
     def capture_now(self,serial=None):
         pending=self._pending_capture
@@ -317,9 +320,7 @@ class FloatingLens(OverlayExtensionHost):
             current=self.target_snapshot()
             # Identity, display, target bounds and lens screen position must all
             # still describe exactly the user's requested target-only rectangle.
-            valid=(current is not None and current[0] is snapshot[0]
-                   and current[1] == snapshot[1] and current[2] is snapshot[2]
-                   and current[3:] == snapshot[3:])
+            valid=current is not None and current.matches(snapshot)
             if not valid:
                 self.invalidate_capture('Target or selection changed · Read again');return
             pixmap=self.grab_target(current)
@@ -332,7 +333,7 @@ class FloatingLens(OverlayExtensionHost):
         self.last_capture=image;self.zoom_button.setEnabled(True)
         self.recognize_button.setEnabled(True);self.show();self.raise_()
         self.status.setText('Reading target locally…')
-        r=current[-1]
+        r=current.selection_local_bounds
         self.ocr.recognize(image,self.capture_id,PixelRect(r.x(),r.y(),image.width(),image.height()),generation)
 
     def failed(self,generation,message):
@@ -378,3 +379,4 @@ def main():
     return app.exec()
 
 if __name__=='__main__':raise SystemExit(main())
+

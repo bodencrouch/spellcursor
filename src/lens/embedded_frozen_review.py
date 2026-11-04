@@ -6,12 +6,13 @@ QImage pixels and owns OCR, selected-text consent, and output invalidation.
 """
 import math
 
-from qtpy.QtCore import QEvent, QPoint, QRect, Qt
+from qtpy.QtCore import QEvent, QRect, Qt
 from qtpy.QtGui import QPixmap
 from qtpy.QtWidgets import QSizeGrip
 
 from .floating_overlay import DragHandle
 from .frozen_overlay import FrozenLens
+from .target_snapshot import TargetSnapshot
 
 
 # Bound the new 2x raster before converting or scaling source pixels. At the
@@ -87,13 +88,8 @@ class EmbeddedFrozenLens(FrozenLens):
         self.sync_scrim()
         self.raise_()
 
-    def target_snapshot(self):
-        """Keep the snapshot tuple contract without a native/global mapping.
-
-        The identity is the owned widget, screen metadata is unnecessary, and
-        both rectangle slots describe target-local coordinates. FrozenLens
-        uses the final rectangle to map through FrozenImageTarget.source_bounds.
-        """
+    def target_snapshot(self) -> TargetSnapshot | None:
+        """Describe the owned selection without native/global geometry."""
         target = self.target
         if (target is None or self._closed or self.parentWidget() is not target
                 or not target.isVisible() or target.isMinimized()
@@ -103,7 +99,8 @@ class EmbeddedFrozenLens(FrozenLens):
         bounds = self.region().translated(self.pos())
         if bounds.isEmpty() or not source_rect.contains(bounds):
             return None
-        return (target, id(target), None, QPoint(), source_rect, QRect(bounds), bounds)
+        return TargetSnapshot(target=target, target_local_bounds=source_rect,
+                              selection_local_bounds=bounds)
 
     def _begin_drag(self, hit, point):
         self._region_drag = (hit, point, QRect(self.geometry()))
@@ -248,3 +245,4 @@ class EmbeddedFrozenLens(FrozenLens):
         self.zoom_popup.show()
         self.zoom_popup.raise_()
         self.status.setText("FROZEN · showing selected source pixels at 2×")
+

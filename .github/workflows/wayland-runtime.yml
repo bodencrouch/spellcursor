@@ -166,6 +166,11 @@ jobs:
           import json, os, time
           from pathlib import Path
           import pyatspi
+          import dbus
+          session_bus = dbus.SessionBus()
+          address = dbus.Interface(session_bus.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress()
+          accessibility_bus = dbus.bus.BusConnection(str(address))
+          bus_interface = dbus.Interface(accessibility_bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"), "org.freedesktop.DBus")
           expected_pid = int(os.environ["LENS_PORTAL_PID"])
           actions = []
           def walk(node, depth=0):
@@ -180,6 +185,13 @@ jobs:
               clicked = False
               while time.monotonic() < deadline and not clicked:
                   desktop = pyatspi.Registry.getDesktop(0)
+                  connections = []
+                  for name in bus_interface.ListNames():
+                      try:
+                          connections.append({"bus_name": str(name), "pid": int(bus_interface.GetConnectionUnixProcessID(name))})
+                      except dbus.DBusException:
+                          pass
+                  Path("runtime-evidence/accessibility-connections.json").write_text(json.dumps(connections, indent=2))
                   observed = [{"name": a.name, "pid": a.get_process_id()} for a in desktop]
                   Path("runtime-evidence/accessible-apps.json").write_text(json.dumps(observed, indent=2))
                   for application in desktop:
@@ -242,7 +254,10 @@ jobs:
           frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
           gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
           gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>"
-          "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
+          export AT_SPI_BUS_ADDRESS="$(/usr/bin/python3 -c 'import dbus; b=dbus.SessionBus(); print(dbus.Interface(b.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress())')"
+          gdbus call --address "$AT_SPI_BUS_ADDRESS" --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/accessible/root --method org.a11y.atspi.Accessible.GetChildren >runtime-evidence/registry-ready.txt
+          dbus-update-activation-environment AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON QT_ACCESSIBILITY
+          QT_LOGGING_RULES='qt.accessibility.*=true' "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
 
           "$frontend" --verbose >runtime-evidence/portal.log 2>&1 & pids+=("$!")
           gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop

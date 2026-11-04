@@ -1,0 +1,124 @@
+"""Native menus assembled from extension contributions and shared app controls."""
+import json
+
+from qtpy.QtCore import QSettings
+from qtpy.QtWidgets import QMenu, QMessageBox
+
+from .extensions import action_command
+
+_SELECTION_COMMANDS = {'lens.copy_selected', 'lens.export_selected', 'lens.message.notes'}
+_EXPORT_FORMATS = (
+    ('txt', 'Plain Text…'), ('html', 'HTML…'), ('csv', 'CSV…'), ('json', 'JSON…'),
+    ('json-notes', 'JSON with Private Notes…'),
+    ('json-notes-crop', 'JSON with Notes and Source Images…'),
+)
+
+
+def migrate_action_preferences(actions):
+    """Keep settings for former host menu entries on their extension commands."""
+    settings = QSettings()
+    actions = tuple(actions)
+    aliases = {}
+    for action in actions:
+        aliases.setdefault(action_command(action), action.id)
+    for key in ('actionOrder', 'hiddenActions'):
+        original = settings.value(key, [], type=list)
+        migrated = list(dict.fromkeys(aliases.get(ident, ident) for ident in original))
+        if migrated != original:
+            settings.setValue(key, migrated)
+    try:
+        original = json.loads(settings.value('actionShortcuts', '{}'))
+    except (TypeError, ValueError):
+        return
+    if not isinstance(original, dict):
+        return
+    migrated = dict(original)
+    for ident, shortcut in original.items():
+        alias = aliases.get(ident, ident)
+        if alias != ident:
+            migrated.setdefault(alias, shortcut)
+            migrated.pop(ident, None)
+    if migrated != original:
+        settings.setValue('actionShortcuts', json.dumps(migrated, sort_keys=True))
+
+
+def _add_contribution(menu, owner, action):
+    command = action_command(action)
+    title = action.title.replace('&', '&&')
+    if command == 'lens.export_selected':
+        exports = menu.addMenu(title)
+        item = exports.menuAction()
+        for format, label in _EXPORT_FORMATS:
+            entry = exports.addAction(label, lambda _checked=False, f=format: owner.save_selection(f))
+            if format.startswith('json-notes'):
+                entry.setToolTip('Includes private notes.' if format == 'json-notes' else
+                                 'Includes private notes and saved source images, which may show nearby content.')
+    else:
+        shortcut = owner._shortcut_bindings.get(action.id)
+        item = menu.addAction(title + ('\t' + shortcut if shortcut else ''))
+        if command == 'lens.selection.mode':
+            item.setCheckable(True)
+            item.triggered.connect(lambda checked: owner.begin_selection() if checked else owner.end_selection())
+        else:
+            item.triggered.connect(lambda _checked=False: owner._run_extension_action(action))
+        if command == 'lens.capture.toggle':
+            item.setCheckable(True)
+    item.setData(action.id)
+    item.setToolTip(action.description + '\n\n' + action.compatibility_detail)
+
+    def refresh():
+        if any(part in _SELECTION_COMMANDS for part in action.workflow):
+            item.setEnabled(bool(owner.selected_ids))
+        if command == 'lens.pass_through':
+            item.setEnabled(owner.selecting)
+        if command == 'lens.selection.mode':
+            item.setChecked(owner.selecting)
+        if command == 'lens.capture.toggle':
+            item.setChecked(owner.running)
+    menu.aboutToShow.connect(refresh)
+    refresh()
+
+
+def build_menu(owner):
+    menu = QMenu(owner)
+    settings = QSettings()
+    order = settings.value('actionOrder', [], type=list)
+    hidden = set(settings.value('hiddenActions', [], type=list))
+    ids = list(dict.fromkeys([*order, *owner._action_specs]))
+    for package in sorted(owner.extension_catalog.packages, key=lambda item: not bool(item.supported_apps)):
+        actions = [owner._action_specs[ident] for ident in ids
+                   if ident not in hidden and ident in owner._action_specs
+                   and getattr(owner._action_specs[ident], 'extension_id', None) == package.id]
+        if not actions:
+            continue
+        extension_menu = menu.addMenu(package.name.replace('&', '&&'))
+        # Keep each declared section together; custom ordering applies within it.
+        sections = dict.fromkeys(action.section for action in actions)
+        for index, section in enumerate(sections):
+            if index:
+                extension_menu.addSeparator()
+            for action in actions:
+                if action.section == section:
+                    _add_contribution(extension_menu, owner, action)
+    if menu.actions():
+        menu.addSeparator()
+    preferences = menu.addMenu('Settings')
+    preferences.addAction('Actions and Shortcuts…', owner.action_preferences)
+    if 'lens.reduce_motion.toggle' not in hidden:
+        motion = preferences.addAction('Reduce Motion')
+        motion.setCheckable(True)
+        motion.setData('lens.reduce_motion.toggle')
+        motion.triggered.connect(lambda checked: setattr(owner, 'reduced_motion', checked))
+        preferences.aboutToShow.connect(lambda: motion.setChecked(owner.reduced_motion))
+        motion.setChecked(owner.reduced_motion)
+    preferences.addSeparator()
+    advanced = preferences.addMenu('Advanced')
+    advanced.addAction('Desktop Input Support…', owner.input_readiness)
+    permission = advanced.addAction('Check Keyboard Permission…', owner.input_permission_check)
+    permission.setToolTip('Opens a temporary permission check. Desktop input actions remain experimental.')
+    menu.addAction('About Lens…', lambda: QMessageBox.about(owner, 'About Lens',
+        '<b>Lens 0.1.0</b><p>Select visible content, keep notes, and revisit captured messages.</p>'
+        '<p>Features are provided by installed extensions.</p>'))
+    menu.addSeparator()
+    menu.addAction('Quit Lens', owner.close).setData('lens.quit')
+    return menu

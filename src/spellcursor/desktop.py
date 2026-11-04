@@ -35,12 +35,10 @@ class SelectionHandle(QPushButton):
         self.setStyleSheet('QPushButton { border:0; background:transparent; min-height:0; min-width:0; padding:0; margin:0; }')
 
     def event(self, event):
-        cross_app_drag = bool(getattr(self, 'owner', None)
-                              and self.owner._drag and self.owner._drag['moved']
-                              and QApplication.mouseButtons() & Qt.LeftButton)
-        if (event.type() == QEvent.UngrabMouse and getattr(self, 'owner', None)
-                and not cross_app_drag):
-            self.owner._cancel()
+        owner = getattr(self, 'owner', None)
+        if event.type() == QEvent.UngrabMouse and owner and owner._drag:
+            drag = owner._drag
+            QTimer.singleShot(0, lambda: owner._cancel_lost_grab(drag))
         return super().event(event)
 
     def forward_mouse(self, event, method):
@@ -392,28 +390,39 @@ class DesktopSpellcursor(WrapCanvas):
             x,y,w,h = self._generic_target['bounds']
             origin = self.geometry().topLeft()
             region |= QRegion(QRectF(x-origin.x(),y-origin.y(),w,h).adjusted(-8,-8,8,8).toAlignedRect())
-        focused = QApplication.focusWidget()
-        focused_key = focused.edge_key if focused in self.handles else None
-        edges = self.edge_handles()
-        focus_target = None
-        while len(self.handles) < len(edges):
-            self.handles.append(SelectionHandle(self))
-        for index, button in enumerate(self.handles):
-            button.setVisible(index < len(edges))
-            if index < len(edges):
-                button.edge = edges[index]
-                _, start, end, side = button.edge
-                button.edge_key = (self.targets[start if side == 'start' else end]['id'], side)
-                if button.edge_key == focused_key:
-                    focus_target = button
-                button.setGeometry(edges[index][0].toAlignedRect())
-                button.setAccessibleName('Adjust selection '+edges[index][3]+'. Use Up and Down arrows.')
-            else:
-                button.edge = button.edge_key = None
-        if focused_key is not None:
-            (focus_target if focus_target is not None else self).setFocus(Qt.OtherFocusReason)
-        for handle, *_ in edges:
-            region |= QRegion(handle.adjusted(-7,-7,7,7).toAlignedRect())
+        # Preserve the child receiving the implicit mouse grab until release.
+        # Moving or hiding it mid-gesture can strand the preview without release.
+        if self._drag:
+            for button in self.handles:
+                if button.isVisible():
+                    region |= QRegion(button.geometry().adjusted(-7,-7,7,7))
+        else:
+            focused = QApplication.focusWidget()
+            focused_key = focused.edge_key if focused in self.handles else None
+            edges = self.edge_handles()
+            focus_target = None
+            while len(self.handles) < len(edges):
+                self.handles.append(SelectionHandle(self))
+            for index, button in enumerate(self.handles):
+                visible = index < len(edges)
+                if button.isVisible() != visible:
+                    button.setVisible(visible)
+                if index < len(edges):
+                    button.edge = edges[index]
+                    _, start, end, side = button.edge
+                    button.edge_key = (self.targets[start if side == 'start' else end]['id'], side)
+                    if button.edge_key == focused_key:
+                        focus_target = button
+                    geometry = edges[index][0].toAlignedRect()
+                    if button.geometry() != geometry:
+                        button.setGeometry(geometry)
+                    button.setAccessibleName('Adjust selection '+edges[index][3]+'. Use Up and Down arrows.')
+                else:
+                    button.edge = button.edge_key = None
+            if focused_key is not None:
+                (focus_target if focus_target is not None else self).setFocus(Qt.OtherFocusReason)
+            for handle, *_ in edges:
+                region |= QRegion(handle.adjusted(-7,-7,7,7).toAlignedRect())
         active = self.active_run()
         show = bool(active) and not self._drag
         self.reveal_toolbar(show)
@@ -444,13 +453,18 @@ class DesktopSpellcursor(WrapCanvas):
         visible_ids = self.provisional_selection_ids()
         shade_visible = bool(visible_ids) and self.reading.isChecked()
         self.shade.transition(visible_ids,shade_visible)
-        self.shade.setGeometry(self.geometry())
-        self.shade.setVisible(bool(self.targets) and (shade_visible or self.shade.animation.state()==QVariantAnimation.Running))
+        shade_geometry = self.geometry()
+        if self.shade.geometry() != shade_geometry:
+            self.shade.setGeometry(shade_geometry)
+        shade_wanted = bool(self.targets) and (shade_visible or self.shade.animation.state()==QVariantAnimation.Running)
+        if self.shade.isVisible() != shade_wanted:
+            self.shade.setVisible(shade_wanted)
         if shade_visible:
             self.shade.update()
             self.raise_()
         self.toolbar.raise_()
-        self.setMask(region)
+        if self.mask() != region:
+            self.setMask(region)
 
     def refresh_reading(self, *_):
         records = {r['message_id']:r for r in self.selected_records()} if self.magnify.isChecked() else {}
@@ -536,7 +550,8 @@ class DesktopSpellcursor(WrapCanvas):
             self._toolbar_opacity.setOpacity(0)
             self._toolbar_delay.start()
         self._toolbar_wanted = wanted
-        self.toolbar.setVisible(wanted)
+        if self.toolbar.isVisible() != wanted:
+            self.toolbar.setVisible(wanted)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -621,7 +636,8 @@ class DesktopSpellcursor(WrapCanvas):
     def place_handle(self, point):
         self.handle_position = QPointF(max(4,min(self.width()-50,point.x())),
                                       max(4,min(self.height()-50,point.y())))
-        if not self._drag and not self.active_run():
+        self.show_handle = True
+        if not self._drag:
             self.refresh_active_geometry()
         self.update_mask()
         self.update()
@@ -1527,4 +1543,3 @@ class DesktopSpellcursor(WrapCanvas):
         if self._spool is not None:
             self._spool.close()
         event.accept()
-

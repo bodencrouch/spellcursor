@@ -1,6 +1,6 @@
 """Software-painted selection over explicit frozen pixels and owner-supplied IDs."""
 import time
-from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, Qt, Signal, QVariantAnimation, QEasingCurve
+from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, QTimer, Qt, Signal, QVariantAnimation, QEasingCurve
 from qtpy.QtGui import QColor, QImage, QPainter, QPen
 from qtpy.QtWidgets import QApplication, QWidget
 from .appearance import APPEARANCE as A
@@ -158,7 +158,8 @@ class WrapCanvas(QWidget):
     def active_rect(self):
         if self._drag and not self._preview.isEmpty():
             return QRectF(self._preview)
-        return QRectF(self._committed_rect) if not self._committed_rect.isEmpty() else self.handle_rect()
+        run = self.active_run()
+        return self.run_rect(run) if run else self.handle_rect()
 
     def refresh_active_geometry(self):
         run = self.active_run()
@@ -291,12 +292,19 @@ class WrapCanvas(QWidget):
         # recognize that app; pinned selection IDs remain committed throughout.
         cross_app_drag = bool(self._drag and self._drag['moved']
                               and event.type() == QEvent.WindowDeactivate)
-        if (event.type() in (QEvent.WindowDeactivate, QEvent.UngrabMouse)
-                and not cross_app_drag
-                and getattr(self, '_drag', None)
-                and not QApplication.mouseButtons() & Qt.LeftButton):
+        if event.type() == QEvent.UngrabMouse and not cross_app_drag and self._drag:
+            # Qt can report the release before delivering mouseReleaseEvent.
+            # Defer cancellation one event turn so a normal release can commit.
+            drag = self._drag
+            QTimer.singleShot(0, lambda drag=drag: self._cancel_lost_grab(drag))
+        elif (event.type() == QEvent.WindowDeactivate and not cross_app_drag
+              and self._drag and not QApplication.mouseButtons() & Qt.LeftButton):
             self._cancel()
         return super().event(event)
+
+    def _cancel_lost_grab(self, drag):
+        if self._drag is drag and not QApplication.mouseButtons() & Qt.LeftButton:
+            self._cancel()
 
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
@@ -473,7 +481,7 @@ class WrapCanvas(QWidget):
             painter.drawImage(self.image_rect(), self.image)
         active = self.active_run()
         keep_selection_pin = bool(self._drag and self._drag['moved'] and self._hover < 0)
-        for run in self.selected_runs():
+        for run in self.selected_runs() if self._drag else []:
             if keep_selection_pin:
                 pin = QColor(A['accent'])
                 pin.setAlpha(180)
@@ -490,8 +498,11 @@ class WrapCanvas(QWidget):
         for target in self.targets:
             if target['id'] in fill_ids:
                 painter.drawRoundedRect(self.screen_rect(target['bounds']),11,11)
-        if not self._drag and (active or self.show_handle):
-            self._paint_shape(painter, self.active_rect(), QColor(A['committed'] if active else A['accent']))
+        if not self._drag:
+            for run in self.selected_runs():
+                self._paint_border(painter, self.run_rect(run), QColor(A['committed']))
+            if self.show_handle:
+                self._paint_handle(painter, self.handle_rect())
         if self.hasFocus() and self._keyboard_focus and self._focus >= 0:
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(184,229,210,136), 1, Qt.DashLine))
@@ -547,9 +558,16 @@ class WrapCanvas(QWidget):
     @staticmethod
     def _paint_wand(painter, rect, color):
         """Paint a restrained wand: tapered wood, a warm tip, and one glint."""
+        if color.alpha() == 0:
+            return
+        painter.save()
+        painter.setOpacity(painter.opacity() * color.alphaF())
+        color = QColor(color)
+        color.setAlpha(255)
         size = A['circleSize']
-        scale = rect.width()/size
-        origin = rect.topLeft()
+        diameter = min(size, rect.width(), rect.height())
+        scale = diameter/size
+        origin = rect.center() - QPointF(diameter/2, diameter/2)
         point = lambda x, y: origin + QPointF(x*scale, y*scale)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(A.get('wandShaft', color.name())))
@@ -570,6 +588,7 @@ class WrapCanvas(QWidget):
         painter.drawPolygon([point(37, 7), point(37.8, 9.2), point(40, 10),
                              point(37.8, 10.8), point(37, 13), point(36.2, 10.8),
                              point(34, 10), point(36.2, 9.2)])
+        painter.restore()
 
     @staticmethod
     def _paint_border(painter, rect, color, radius=None, *, glow_amount=1):

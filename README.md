@@ -130,3 +130,11 @@ Discord message notes, selected-message copy and JSON export are also exposed by
 the shipped `lens.discord` declarative package, authored with the public SDK.
 The package calls existing host operations and receives no message/note/export
 data or Python execution grant. See [the extension boundary](docs/DISCORD_EXTENSION.md).
+
+### Desktop input readiness
+
+The workspace menu can inspect the running Linux desktop portal's advertised
+input devices without opening a permission dialog or sending input. This is
+read-only discovery, not a usable keyboard/pointer controller. See
+[desktop input readiness](docs/DESKTOP_INPUT_UI.md) for the remaining integration
+and consent requirements.

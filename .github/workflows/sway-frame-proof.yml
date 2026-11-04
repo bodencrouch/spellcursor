@@ -1,0 +1,218 @@
+name: Synthetic Sway ScreenCast pixels
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, lens/sway-frame-proof]
+    paths: [.github/workflows/sway-frame-proof.yml]
+permissions:
+  contents: read
+jobs:
+  synthetic-frame:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install supported Sway and PipeWire tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber dbus-x11 python3-gi python3-dbus gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-good libegl1 libxcb-cursor0 meson ninja-build pkg-config libpipewire-0.3-dev libwayland-dev wayland-protocols libinih-dev libgbm-dev libdrm-dev libsystemd-dev
+          # The fixture uses the standard SHM-only screencopy v2 protocol.
+          # Cap this disposable backend's negotiation at v2: v3 requires DMA-BUF,
+          # which the hosted pixman renderer cannot provide. No production patch.
+          git clone --depth 1 --branch v0.7.1 https://github.com/emersion/xdg-desktop-portal-wlr.git "$RUNNER_TEMP/portal-wlr-source"
+          git -C "$RUNNER_TEMP/portal-wlr-source" checkout --detach v0.7.1
+          sed -i 's/^#define SC_MANAGER_VERSION 3$/#define SC_MANAGER_VERSION 2/' "$RUNNER_TEMP/portal-wlr-source/include/wlr_screencast.h"
+          grep -qx '#define SC_MANAGER_VERSION 2' "$RUNNER_TEMP/portal-wlr-source/include/wlr_screencast.h"
+          # 0.7.1 incorrectly compares the portal protocol version (4) when
+          # deciding whether screencopy requires DMA-BUF. Use the negotiated cap.
+          sed -i 's/cast->ctx->state->screencast_version >= 3/SC_MANAGER_VERSION >= 3/' "$RUNNER_TEMP/portal-wlr-source/src/screencast/screencast.c"
+          grep -q 'SC_MANAGER_VERSION >= 3' "$RUNNER_TEMP/portal-wlr-source/src/screencast/screencast.c"
+          meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
+          ninja -C "$RUNNER_TEMP/portal-wlr-build"
+          python3 -m venv .venv
+          .venv/bin/pip install -e '.[pyside6]'
+          mkdir -p frame-evidence
+          dpkg-query -W sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire > frame-evidence/packages.txt
+          git -C "$RUNNER_TEMP/portal-wlr-source" rev-parse HEAD > frame-evidence/portal-wlr-revision.txt
+      - name: Receive one synthetic frame and open Lens frozen review
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/frame-client.py" <<'CLIENT'
+          import json, os, time
+          from pathlib import Path
+          import dbus
+          from dbus.mainloop.glib import DBusGMainLoop
+          import gi
+          gi.require_version("Gst", "1.0")
+          from gi.repository import GLib, Gst
+          DBusGMainLoop(set_as_default=True)
+          bus = dbus.SessionBus()
+          owner = bus.get_name_owner("org.freedesktop.portal.Desktop")
+          proxy = bus.get_object(owner, "/org/freedesktop/portal/desktop")
+          portal = dbus.Interface(proxy, "org.freedesktop.portal.ScreenCast")
+          responses = {}
+          def response(code, results, path):
+              responses[str(path)] = (int(code), results)
+          bus.add_signal_receiver(response, signal_name="Response",
+              dbus_interface="org.freedesktop.portal.Request", bus_name=owner, path_keyword="path")
+          def request(method, *args):
+              path = str(method(*args))
+              deadline = time.monotonic() + 20
+              context = GLib.MainContext.default()
+              while path not in responses and time.monotonic() < deadline:
+                  while context.pending():
+                      context.iteration(False)
+                  time.sleep(.01)
+              assert path in responses, "Portal response timeout: " + path
+              code, result = responses.pop(path)
+              assert code == 0, "Portal declined or failed: " + str(code)
+              return result
+          opts = lambda **kw: dbus.Dictionary(kw, signature="sv")
+          session = pipeline = remote_fd = None
+          result = {"pipeline": "real Sway ScreenCast / PipeWire fixture",
+                    "lens_screenshot_capture": False, "kde_verified": False,
+                    "fixture_backend": "0.7.1 fixture: screencopy v2 cap and protocol-version check correction",
+                    "content": "disposable synthetic scene only"}
+          try:
+              session = request(portal.CreateSession, opts(handle_token="create",
+                  session_handle_token="synthetic"))["session_handle"]
+              request(portal.SelectSources, session, opts(handle_token="select",
+                  types=dbus.UInt32(1), multiple=dbus.Boolean(False), cursor_mode=dbus.UInt32(1)))
+              started = request(portal.Start, session, "", opts(handle_token="start"))
+              streams = started["streams"]
+              assert len(streams) == 1
+              node = int(streams[0][0])
+              result["stream_node"] = node
+              remote_fd = portal.OpenPipeWireRemote(session, opts()).take()
+              Gst.init(None)
+              pipeline = Gst.parse_launch(
+                  f'pipewiresrc fd={remote_fd} path={node} num-buffers=1 ! '
+                  'videoconvert ! pngenc snapshot=true ! filesink location=frame-evidence/sway-pipewire-frame.png')
+              pipeline.set_state(Gst.State.PLAYING)
+              message = pipeline.get_bus().timed_pop_filtered(30 * Gst.SECOND,
+                  Gst.MessageType.EOS | Gst.MessageType.ERROR)
+              assert message is not None, "PipeWire frame timeout"
+              if message.type == Gst.MessageType.ERROR:
+                  error, debug = message.parse_error()
+                  raise RuntimeError(str(error) + " " + str(debug))
+              result["frame_received"] = True
+          finally:
+              if pipeline is not None:
+                  pipeline.set_state(Gst.State.NULL)
+              if session is not None:
+                  try:
+                      dbus.Interface(bus.get_object(owner, session), "org.freedesktop.portal.Session").Close()
+                      result["session_closed"] = True
+                  except dbus.DBusException as error:
+                      result["session_close_error"] = str(error)
+              if remote_fd is not None:
+                  os.close(remote_fd)
+              Path("frame-evidence/stream-result.json").write_text(json.dumps(result, indent=2))
+          CLIENT
+          cat > "$RUNNER_TEMP/lens-scene.py" <<'SCENE'
+          import json, os, subprocess, time
+          from pathlib import Path
+          from qtpy.QtCore import Qt
+          from qtpy.QtGui import QColor, QPainter, QFont
+          from qtpy.QtWidgets import QApplication, QWidget
+          from lens.capture import load_local_image
+          from lens.frozen_overlay import FrozenImageTarget
+          app = QApplication([])
+          assert app.platformName() == "wayland"
+          class Scene(QWidget):
+              def paintEvent(self, event):
+                  p = QPainter(self)
+                  colors = ["#d02040", "#20b060", "#3050d0", "#e0b020"]
+                  for i, color in enumerate(colors):
+                      p.fillRect((i % 2) * 640, (i // 2) * 360, 640, 360, QColor(color))
+                  p.setPen(QColor("white"))
+                  p.setFont(QFont("Sans Serif", 22, QFont.Bold))
+                  p.drawText(self.rect(), Qt.AlignTop | Qt.AlignHCenter,
+                      "\nSYNTHETIC SWAY SCREENCAST\nDisposable runner - no user content")
+          scene = Scene()
+          scene.setWindowTitle("Synthetic frame fixture")
+          scene.showFullScreen()
+          deadline = time.monotonic() + 2
+          while time.monotonic() < deadline:
+              app.processEvents()
+              time.sleep(.02)
+          child = subprocess.Popen(["/usr/bin/python3", os.environ["RUNNER_TEMP"] + "/frame-client.py"])
+          deadline = time.monotonic() + 80
+          while child.poll() is None and time.monotonic() < deadline:
+              app.processEvents()
+              time.sleep(.02)
+          if child.poll() is None:
+              child.terminate()
+              child.wait(timeout=5)
+              raise RuntimeError("Bounded ScreenCast fixture timed out")
+          assert child.returncode == 0, child.returncode
+          frame = Path("frame-evidence/sway-pipewire-frame.png").resolve()
+          image = load_local_image(frame.as_uri())
+          assert [image.width(), image.height()] == [1280, 720]
+          corners = [image.pixelColor(x,y).name() for x,y in [(50,50),(1230,50),(50,670),(1230,670)]]
+          assert corners == ["#d02040", "#20b060", "#3050d0", "#e0b020"], corners
+          scene.close()
+          review = FrozenImageTarget(image)
+          review.show()
+          deadline = time.monotonic() + 1
+          while time.monotonic() < deadline:
+              app.processEvents()
+              time.sleep(.02)
+          assert review.grab().save("frame-evidence/lens-frozen-review.png")
+          Path("frame-evidence/lens-result.json").write_text(json.dumps({
+              "verified_synthetic_pixels": True, "dimensions": [1280,720], "corners": corners,
+              "lens_code_exercised": ["load_local_image", "FrozenImageTarget"],
+              "scope": "local-image decoding and frozen review; NOT Lens portal capture",
+              "production_wayland_streaming_enabled": False}, indent=2))
+          review.close()
+          SCENE
+          cat > "$RUNNER_TEMP/sway-session.sh" <<'SESSION'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          export XDG_DATA_HOME="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+          export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland
+          export QT_QUICK_BACKEND=software LIBGL_ALWAYS_SOFTWARE=1
+          mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr" "$XDG_CONFIG_HOME/xdg-desktop-portal"
+          printf '[screencast]\nchooser_type=none\noutput_name=HEADLESS-1\nmax_fps=5\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr/config"
+          printf '[preferred]\ndefault=wlr\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
+          printf 'output HEADLESS-1 resolution 1280x720\nseat seat0 fallback true\n' > "$RUNNER_TEMP/sway.conf"
+          pids=()
+          cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
+          trap cleanup EXIT
+          sway --config "$RUNNER_TEMP/sway.conf" >frame-evidence/sway.log 2>&1 & pids+=("$!")
+          for i in $(seq 1 100); do
+              socket="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' | head -1)"
+              test -n "$socket" && break
+              sleep .2
+          done
+          test -n "$socket"
+          export WAYLAND_DISPLAY="$(basename "$socket")"
+          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME
+          pipewire >frame-evidence/pipewire.log 2>&1 & pids+=("$!")
+          wireplumber >frame-evidence/wireplumber.log 2>&1 & pids+=("$!")
+          backend="$RUNNER_TEMP/portal-wlr-build/xdg-desktop-portal-wlr"
+          frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
+          # Await the explicit backend before the frontend can auto-activate it.
+          "$backend" --config "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr/config" --loglevel=DEBUG >frame-evidence/portal-wlr.log 2>&1 & pids+=("$!")
+          gdbus wait --session --timeout 30 org.freedesktop.impl.portal.desktop.wlr
+          "$frontend" --verbose >frame-evidence/portal.log 2>&1 & pids+=("$!")
+          gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
+          .venv/bin/python "$RUNNER_TEMP/lens-scene.py"
+          SESSION
+          dbus-run-session -- bash "$RUNNER_TEMP/sway-session.sh"
+      - name: Describe evidence
+        if: always()
+        run: |
+          echo "Isolated Sway ScreenCast fixture uses documented chooser_type=none on HEADLESS-1 only. Actual results are in JSON artifacts." >> "$GITHUB_STEP_SUMMARY"
+          echo "The disposable backend negotiates SHM-only screencopy v2; DMA-BUF is not tested." >> "$GITHUB_STEP_SUMMARY"
+          echo "Lens only exercises existing local-image decoding and frozen review. This does not verify Lens KDE Screenshot, enable production Wayland streaming, or access user content." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-sway-frame-evidence
+          path: frame-evidence/
+          retention-days: 7

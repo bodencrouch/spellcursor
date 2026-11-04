@@ -1,9 +1,13 @@
 # Floating Lens on frozen screenshots
 
-The full-screen review addition received source review and quick inline syntax
-and image-fit checks only. Its native fullscreen stacking, input and screen
-transitions have not yet been exercised with Qt on a desktop. No additional
-screen capture, new test file or routine test suite was used for this addition.
+The full-screen review addition received source review, quick inline syntax
+and image-fit checks, and a direct offscreen PyQt5 run with a synthetic image.
+The Qt run exposed and fixed delayed fullscreen sizing before verifying
+selection mapping, Escape return, close with a pending callback, and local
+Tesseract recognition of "Lens ready". Native compositor stacking and real
+desktop transitions remain unverified: the offscreen plugin cannot raise
+windows. Screen-grab calls were forbidden; no new test file or routine suite
+was created or run.
 
 This bundled accessibility tool connects the reviewed floating Lens UI and
 its drag/corner-resize gestures to the explicit Screenshot portal seam. It is

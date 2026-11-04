@@ -106,6 +106,9 @@ class FrozenImageTarget(QWidget):
     def resizeEvent(self, event):
         self.update_scrollbars()
         super().resizeEvent(event)
+        # Some Qt platforms deliver native fullscreen sizing after a zero-delay
+        # callback. Re-place against the final viewport, not the previous size.
+        self.view_mode_changed.emit()
 
     def source_bounds(self, local_region):
         """Map a fully contained review-window rectangle to original pixels."""
@@ -177,7 +180,7 @@ class FrozenLens(FloatingLens):
         # Keep the toolbar visible when the frozen image reaches the screen edge.
         x = max(0, math.ceil(rect.x()) - 7)
         y = max(0, math.ceil(rect.y()) - 48)
-        self.move(self.target.mapToGlobal(QPoint(x, y)))
+        self.setGeometry(QRect(self.target.mapToGlobal(QPoint(x, y)), self.size()))
         self.show()
         self.sync_scrim()
         self.raise_()

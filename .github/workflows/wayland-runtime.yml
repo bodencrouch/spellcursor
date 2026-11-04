@@ -297,6 +297,16 @@ jobs:
             sleep .2
           done
           test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          gdbus wait --session --timeout 30 org.kde.KWin
+          if [ "$KDE_SESSION_VERSION" = 6 ]; then
+          gdbus introspect --session --dest org.kde.KWin --object-path /Plugins >runtime-evidence/kwin-plugins-before.txt
+          # Explicitly load the installed services through KWin's normal plugin API.
+          # This changes no interface permission or portal consent policy.
+          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.loadPlugin screenshot >runtime-evidence/load-screenshot.txt
+          gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.loadPlugin screencast >runtime-evidence/load-screencast.txt
+          gdbus introspect --session --dest org.kde.KWin --object-path /Plugins >runtime-evidence/kwin-plugins-after.txt
+          gdbus wait --session --timeout 30 org.kde.KWin.ScreenShot2
+          fi
           gdbus wait --session --activate --timeout 30 org.freedesktop.impl.portal.desktop.kde
           gdbus wait --session --activate --timeout 30 org.freedesktop.portal.Desktop
           # Owning the bus name precedes publishing the portal interfaces.

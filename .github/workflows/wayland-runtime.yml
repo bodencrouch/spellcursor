@@ -8,14 +8,27 @@ permissions:
   contents: read
 jobs:
   portal-runtime:
-    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            kde: 5
+            screenshot: "false"
+          - os: ubuntu-26.04
+            kde: 6
+            screenshot: "true"
+    runs-on: ${{ matrix.os }}
+    env:
+      SPELLCURSOR_VERIFY_SCREENSHOT: ${{ matrix.screenshot }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install hosted desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi libkf6service-bin
+          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
+          sudo apt-get install -y libkf${{ matrix.kde }}service-bin
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence
@@ -25,11 +38,12 @@ jobs:
         shell: bash
         run: |
           cat > "$RUNNER_TEMP/spellcursor-runtime.py" <<'PY'
-          import json, sys, time
+          import json, os, sys, time
           from pathlib import Path
           from qtpy.QtWidgets import QApplication
           from spellcursor.input_status import InputStatusDialog
           from spellcursor.portal_dbus import DBusPortalTransport
+          from spellcursor.linux_portal_input import PortalUnavailable
           from spellcursor.screen_capture import PortalScreenshotOperation, platform_capability
           from qtpy.QtDBus import QDBusConnection, QDBusMessage
           app = QApplication([])
@@ -77,6 +91,10 @@ jobs:
               result["select_keyboard"] = "passed"
               transport.close(session)
               result["close_session"] = "passed"
+          except PortalUnavailable as error:
+              result["remote_desktop_unavailable"] = str(error)
+              if os.environ["SPELLCURSOR_VERIFY_SCREENSHOT"] != "true":
+                  raise
           finally:
               transport.disconnect()
               transport.disconnect()  # Explicit teardown remains idempotent.
@@ -84,6 +102,8 @@ jobs:
           dialog.close()
           print(json.dumps(result, indent=2))
 
+          if os.environ["SPELLCURSOR_VERIFY_SCREENSHOT"] != "true":
+              raise SystemExit(0)
           # Actual Screenshot request against disposable synthetic pixels only.
           import os, subprocess
           from qtpy.QtCore import Qt
@@ -242,7 +262,7 @@ jobs:
           set -euo pipefail
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           chmod 700 "$XDG_RUNTIME_DIR"
-          export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6
+          export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=${{ matrix.kde }}
           export WAYLAND_DISPLAY=wayland-spellcursor QT_QPA_PLATFORM=wayland
           export LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software
           unset QT_ACCESSIBILITY
@@ -256,7 +276,7 @@ jobs:
           # KWin uses this metadata to recognize the real portal's interfaces.
           mkdir -p "$XDG_CONFIG_HOME/menus"
           printf '<Menu><Name>Applications</Name><DefaultAppDirs/><DefaultDirectoryDirs/><Include><All/></Include></Menu>\n' > "$XDG_CONFIG_HOME/menus/applications.menu"
-          kbuildsycoca6 --noincremental >runtime-evidence/application-registry.log 2>&1
+          kbuildsycoca"$KDE_SESSION_VERSION" --noincremental >runtime-evidence/application-registry.log 2>&1
           mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
           printf '[preferred]\ndefault=kde\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
           gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
@@ -298,11 +318,11 @@ jobs:
         if: always()
         run: |
           echo "This is a hosted virtual KWin session, not an interactive user desktop." >> "$GITHUB_STEP_SUMMARY"
-          echo "The probe builds the wheel, opens Spellcursor readiness UI, reads real portal properties, and exercises CreateSession, keyboard SelectDevices, and Close." >> "$GITHUB_STEP_SUMMARY"
+          echo "Both jobs build the wheel and inspect readiness. KDE 5 requires CreateSession, keyboard SelectDevices, and Close. KDE 6 records RemoteDesktop availability separately and requires real Screenshot pixels and Take/Save consent." >> "$GITHUB_STEP_SUMMARY"
           echo "The Screenshot probe attempts KDE Take/Save consent via the real portal accessibility controls, captures only a disposable synthetic runner scene, and checks returned pixels; consult screenshot-proof.json for the actual outcome. It does not call RemoteDesktop Start/Notify or send input into user content. No routine suite or new test file is added." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: spellcursor-wayland-runtime-evidence
+          name: spellcursor-wayland-runtime-evidence-kde-${{ matrix.kde }}
           path: runtime-evidence/
           retention-days: 7

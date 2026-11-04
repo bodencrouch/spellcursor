@@ -281,12 +281,12 @@ class FloatingPortalLens(QWidget):
         self.live_window = None
         self._opening_image = False
         self._local_image_serial = 0
-        if backend not in ('portal', 'x11', 'choose', 'live-x11'):
-            raise ValueError('Choose portal, x11, live-x11 or choose explicitly')
+        if backend not in ('portal', 'x11', 'choose', 'live-x11', 'live-window-x11'):
+            raise ValueError('Choose portal, x11, live-x11, live-window-x11 or choose explicitly')
         self.backend = backend
         factory = self.snapshot_operation
         self.session = CaptureSession(operation_factory or factory, self.capture_changed,
-                                      CaptureCapability('live-x11', x11_capability().implemented, 'screen-region', 'Open a stopped live magnifier. Requires single-screen X11 at 100% scale; Start requires separate confirmation.') if backend == 'live-x11' else
+                                      CaptureCapability(backend, x11_capability().implemented, 'named-window-region' if backend == 'live-window-x11' else 'screen-region', 'Open a stopped viewer. Single-screen X11 at 100% scale; named-window mode also requires XComposite and python-xlib. Start requires separate confirmation.') if backend in ('live-x11', 'live-window-x11') else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Lens does not capture.') if backend == 'choose' else None)
         layout = QVBoxLayout(self)
@@ -311,7 +311,8 @@ class FloatingPortalLens(QWidget):
         self.backend_choice.addItem("Desktop portal (system-managed screenshot)", "portal")
         self.backend_choice.addItem("Full X11 desktop (no system picker)", "x11")
         self.backend_choice.addItem("Live X11 region magnifier (confirmation required)", "live-x11")
-        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2, 'live-x11': 3}[backend])
+        self.backend_choice.addItem("Live X11 named-window lens (includes covered content)", "live-window-x11")
+        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2, 'live-x11': 3, 'live-window-x11': 4}[backend])
         layout.addWidget(self.backend_choice)
         self.capture_button = QPushButton("Capture full X11 desktop" if backend == 'x11' else "Request screenshot…")
         self.capture_button.clicked.connect(self.request_capture)
@@ -331,9 +332,11 @@ class FloatingPortalLens(QWidget):
         layout.addWidget(self.status)
         self.resize(410, 210)
         self.backend_choice.currentIndexChanged.connect(self.choose_backend)
-        if backend == 'live-x11':
+        if backend in ('live-x11', 'live-window-x11'):
             self.capture_button.setText('Open live magnifier…')
             self.privacy_warning.setText('LIVE mode can repeatedly show private content in a chosen screen region. Opening it captures nothing. Choose an area, then Start and confirm; Stop / clear ends capture.')
+        if backend == 'live-window-x11':
+            self.privacy_warning.setText('WINDOW mode reads a chosen application window, including covered content. Select a window and area, then Start with fresh confirmation. No capture on opening.')
 
     def snapshot_operation(self, result):
         if self.backend == 'x11':
@@ -400,18 +403,20 @@ class FloatingPortalLens(QWidget):
         self.backend = backend
         factory = self.snapshot_operation
         self.session = CaptureSession(factory, self.capture_changed,
-                                      CaptureCapability('live-x11', x11_capability().implemented, 'screen-region', 'Open a stopped live magnifier. Requires single-screen X11 at 100% scale; Start requires separate confirmation.') if backend == 'live-x11' else
+                                      CaptureCapability(backend, x11_capability().implemented, 'named-window-region' if backend == 'live-window-x11' else 'screen-region', 'Open a stopped viewer. Single-screen X11 at 100% scale; named-window mode also requires XComposite and python-xlib. Start requires separate confirmation.') if backend in ('live-x11', 'live-window-x11') else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Lens does not capture.') if backend == 'choose' else None)
-        self.capture_button.setText('Open live magnifier…' if backend == 'live-x11' else 'Capture full X11 desktop' if backend == 'x11' else 'Request screenshot…')
+        self.capture_button.setText('Open live magnifier…' if backend in ('live-x11', 'live-window-x11') else 'Capture full X11 desktop' if backend == 'x11' else 'Request screenshot…')
         self.capture_button.setEnabled(self.session.capability.implemented)
         self.cancel_button.setEnabled(False)
         self.privacy_warning.setText(
             'LIVE mode can repeatedly show private content in a chosen screen region. Opening it captures nothing. Choose an area, then Start and confirm; Stop / clear ends capture.'
-            if backend == 'live-x11' else
+            if backend in ('live-x11', 'live-window-x11') else
             'X11: captures the FULL desktop, including all visible private content, without a system picker.\nOne frozen image only. Nothing captures until you click Capture full X11 desktop.'
             if backend == 'x11' else
             'Screenshot may include the whole desktop and private content.\nReview a frozen image, not a live magnifier. Nothing captures on launch.')
+        if backend == 'live-window-x11':
+            self.privacy_warning.setText('WINDOW mode reads a specifically chosen application window, including content covered by Lens or other windows. Choose a window and area, then Start with fresh confirmation. No capture on opening.')
         self.status.setText(self.session.capability.detail)
 
     def open_live(self):
@@ -419,7 +424,7 @@ class FloatingPortalLens(QWidget):
             return
         if self.live_window is None:
             from .live_overlay import LiveLens
-            window = self.live_window = LiveLens()
+            window = self.live_window = LiveLens(mode='window-region' if self.backend == 'live-window-x11' else 'screen-region')
             window.closed.connect(lambda: setattr(self, 'live_window', None))
             window.closed.connect(window.deleteLater)
         self.live_window.show()
@@ -432,7 +437,7 @@ class FloatingPortalLens(QWidget):
     def request_capture(self):
         if self._closed or self.session.state == "pending":
             return
-        if self.backend == 'live-x11':
+        if self.backend in ('live-x11', 'live-window-x11'):
             self.open_live()
             return
         self.retire_review()

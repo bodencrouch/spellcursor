@@ -3,18 +3,20 @@ import sys
 from qtpy.QtCore import Qt, QRect, Signal
 from qtpy.QtGui import QColor, QImage, QPainter, QPen
 from qtpy.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLayout,
-                            QHBoxLayout, QMessageBox, QScrollArea)
+                            QHBoxLayout, QMessageBox, QScrollArea, QInputDialog)
 from lens.live_capture import LiveCaptureSource, create_live_source
 
 
 class RegionPicker(QWidget):
     selected = Signal(object)
 
-    def __init__(self, screen):
+    def __init__(self, screen, *, allowed_region=None, instruction=None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setGeometry(screen.geometry())
+        self.allowed = self.rect() if allowed_region is None else QRect(allowed_region).translated(-self.geometry().topLeft()).intersected(self.rect())
+        self.instruction = instruction or 'Drag a region. No pixels are captured yet. Escape cancels.'
         self.origin = None
         self.region = QRect()
         self.setCursor(Qt.CrossCursor)
@@ -24,22 +26,23 @@ class RegionPicker(QWidget):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(0, 0, 0, 75))
         painter.setPen(QPen(QColor('#91e9ff'), 3))
+        painter.drawRect(self.allowed)
         painter.drawRect(self.region)
         painter.setPen(Qt.white)
-        painter.drawText(24, 36, 'Drag a region. No pixels are captured yet. Escape cancels.')
+        painter.drawText(24, 36, self.instruction)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and self.allowed.contains(event.pos()):
             self.origin = event.pos()
 
     def mouseMoveEvent(self, event):
         if self.origin is not None:
-            self.region = QRect(self.origin, event.pos()).normalized().intersected(self.rect())
+            self.region = QRect(self.origin, event.pos()).normalized().intersected(self.allowed)
             self.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.origin is not None:
-            region = QRect(self.origin, event.pos()).normalized().intersected(self.rect())
+            region = QRect(self.origin, event.pos()).normalized().intersected(self.allowed)
             region.translate(self.geometry().topLeft())
             self.hide()
             self.selected.emit(region)
@@ -53,9 +56,13 @@ class RegionPicker(QWidget):
 class LiveLens(QWidget):
     closed = Signal()
 
-    def __init__(self, *, source: LiveCaptureSource | None = None):
+    def __init__(self, *, source: LiveCaptureSource | None = None, mode='screen-region'):
         super().__init__(None, Qt.WindowStaysOnTopHint)
-        self.setWindowTitle('Lens • LIVE X11 magnifier • stopped')
+        if mode not in ('screen-region', 'window-region'):
+            raise ValueError('Choose an explicit live source mode')
+        self.window_mode = mode == 'window-region'
+        self.title_prefix = 'Lens • LIVE X11 window lens' if self.window_mode else 'Lens • LIVE X11 magnifier'
+        self.setWindowTitle(self.title_prefix + ' • stopped')
         self.resize(460, 360)
         self.region = QRect()
         self.picker = None
@@ -65,10 +72,12 @@ class LiveLens(QWidget):
         self._freeze_serial = 0
         layout = QVBoxLayout(self)
         self.notice = QLabel('Opt-in live X11 pixels, 5 fps. Anything visible in the selected area may appear here. No saving or upload. Freeze for review to use local OCR.')
+        if self.window_mode:
+            self.notice.setText('Selected-window pixels, including covered content. Lens can overlap this source without capturing itself. Freeze for local OCR; no saving or upload.')
         self.notice.setWordWrap(True)
         layout.addWidget(self.notice)
         row = QHBoxLayout()
-        self.choose = QPushButton('Choose area…')
+        self.choose = QPushButton('Choose window and area…' if self.window_mode else 'Choose area…')
         self.start_button = QPushButton('Start live…')
         self.stop_button = QPushButton('Stop / clear')
         for button in (self.choose, self.start_button, self.stop_button):
@@ -80,8 +89,10 @@ class LiveLens(QWidget):
         layout.addWidget(self.freeze_button)
         self.status = QLabel('Stopped. Choose an area; selection alone does not start capture.')
         self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
         self.scope = QLabel('No region selected')
+        self.scope.setTextFormat(Qt.PlainText)
         layout.addWidget(self.scope)
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignCenter)
@@ -89,7 +100,7 @@ class LiveLens(QWidget):
         scroll.setWidget(self.preview)
         scroll.setWidgetResizable(False)
         layout.addWidget(scroll)
-        self.stream = source if source is not None else create_live_source('x11-region', self)
+        self.stream = source if source is not None else create_live_source('x11-window' if self.window_mode else 'x11-region', self)
         self.stream.frame.connect(self.show_frame)
         self.stream.stopped.connect(self.clear_frame)
         self.choose.clicked.connect(self.choose_area)
@@ -106,7 +117,31 @@ class LiveLens(QWidget):
         self.stream.stop()
         if self.picker is not None:
             return
-        self.picker = RegionPicker(QApplication.screens()[0])
+        bounds = None
+        instruction = None
+        if self.window_mode:
+            try:
+                from .live_window_x11 import list_window_sources
+                windows = list_window_sources()
+                if not windows:
+                    self.status.setText('No eligible application window is available.')
+                    return
+                labels = [f"{w['title']} [window {w['id']}]" for w in windows]
+                label, accepted = QInputDialog.getItem(self, 'Choose one source window',
+                    'Only this named window will be read, including covered content:', labels, 0, False)
+                if not accepted or self._closed:
+                    return
+                chosen = windows[labels.index(label)]
+                self.region = QRect()
+                self.start_button.setEnabled(False)
+                self.scope.setText('No region selected')
+                bounds = self.stream.select_window(chosen['id'], chosen['title'])
+                self.scope.setText('Choose an area inside ' + chosen['title'])
+                instruction = 'Drag inside the outlined source window. Covered content can be read. Escape cancels.'
+            except (RuntimeError, ValueError, OSError) as error:
+                self.status.setText('Window selection unavailable: ' + str(error))
+                return
+        self.picker = RegionPicker(QApplication.screens()[0], allowed_region=bounds, instruction=instruction)
         self.picker.selected.connect(self.set_region)
         self.picker.destroyed.connect(self.picker_closed)
         self.hide()
@@ -120,8 +155,11 @@ class LiveLens(QWidget):
 
     def set_region(self, region):
         self.region = QRect(region)
-        self.scope.setText(f'Source: x={region.x()}, y={region.y()}, {region.width()} × {region.height()} px; 2× view')
+        name = (self.stream.window_title + ' · ') if self.window_mode else ''
+        self.scope.setText(name + f'Source: x={region.x()}, y={region.y()}, {region.width()} × {region.height()} px; 2× view')
         self.start_button.setEnabled(region.width() >= 16 and region.height() >= 16)
+        if self.window_mode:
+            self.move(region.topLeft())
 
     def start_live(self):
         self.retire_review()
@@ -131,20 +169,27 @@ class LiveLens(QWidget):
         if self.source_overlaps_viewer(self.region):
             self.status.setText('Move this Lens window outside the selected source area first.')
             return
-        answer = QMessageBox.question(
-            self, 'Allow live X11 pixels?',
+        message = (
+            'Read only the selected area of window "' + self.stream.window_title + '" up to five times per second, '
+            'even when Lens or another window covers it? Covered private content in that window can be shown. '
+            'This does not read whichever application happens to be on top. '
+            'Moving, resizing, hiding or closing the source stops capture. '
+            if self.window_mode else
             'Start reading the selected screen rectangle up to five times per second? '
             'There is no system permission picker. Private messages, passwords or anything '
             'else appearing in that rectangle can become visible in Lens. '
-            'Only the newest frame is retained in memory. Stop/clear or closing Lens stops capture. '
-            'Choose No if you do not want ongoing capture.',
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        ) + 'Only the newest frame is retained. Stop/clear or closing Lens stops capture. Choose No to cancel.'
+        consent = QMessageBox(QMessageBox.Question, 'Allow selected window pixels?' if self.window_mode else 'Allow live X11 pixels?',
+                              message, QMessageBox.Yes | QMessageBox.No, self)
+        consent.setTextFormat(Qt.PlainText)
+        consent.setDefaultButton(QMessageBox.No)
+        answer = consent.exec()
         if answer != QMessageBox.Yes or self._closed:
             return
         if self.stream.start(self.region, explicitly_approved=True, blocked=self.blocked):
             self.start_button.setEnabled(False)
             self.status.setText('LIVE • 5 fps • Stop / clear ends capture')
-            self.setWindowTitle('Lens • LIVE X11 magnifier • CAPTURING')
+            self.setWindowTitle(self.title_prefix + ' • CAPTURING')
 
     def blocked(self, region):
         return (self._closed or not self.isVisible() or self.isMinimized() or
@@ -170,7 +215,7 @@ class LiveLens(QWidget):
         self.preview.clear()
         self.preview.resize(1, 1)
         self.status.setText(reason)
-        self.setWindowTitle('Lens • LIVE X11 magnifier • stopped')
+        self.setWindowTitle(self.title_prefix + ' • stopped')
         self.start_button.setEnabled(not self.region.isEmpty())
 
     def stop_and_clear(self):
@@ -226,6 +271,8 @@ class LiveLens(QWidget):
         self._closed = True
         self.retire_review()
         self.stream.stop()
+        if self.window_mode:
+            self.stream.close()
         if self.picker is not None:
             self.picker.close()
         event.accept()

@@ -2,7 +2,7 @@ name: Lens KDE Wayland runtime
 on:
   workflow_dispatch:
   push:
-    branches: [lens/wayland-actions-runtime]
+    branches: [lens/wayland-screenshot-proof]
     paths: [.github/workflows/wayland-runtime.yml, src/lens/portal_dbus.py]
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
       - name: Install hosted desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0
+          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence
@@ -83,7 +83,136 @@ jobs:
               Path("runtime-evidence/result.json").write_text(json.dumps(result, indent=2))
           dialog.close()
           print(json.dumps(result, indent=2))
+
+          # Actual Screenshot request against disposable synthetic pixels only.
+          import os, subprocess
+          from qtpy.QtCore import Qt
+          from qtpy.QtGui import QColor, QPainter, QFont
+          from qtpy.QtWidgets import QWidget
+          from lens.capture import PortalCapture
+          class SyntheticScene(QWidget):
+              def paintEvent(self, event):
+                  painter = QPainter(self)
+                  colors = ["#d02040", "#20b060", "#3050d0", "#e0b020"]
+                  w, h = self.width(), self.height()
+                  for index, color in enumerate(colors):
+                      painter.fillRect((index % 2) * (w // 2), (index // 2) * (h // 2),
+                                       w // 2, h // 2, QColor(color))
+                  painter.setPen(QColor("white"))
+                  painter.setFont(QFont("Sans Serif", 22, QFont.Bold))
+                  painter.drawText(self.rect(), Qt.AlignTop | Qt.AlignHCenter,
+                      "\nLENS SYNTHETIC CLOUD CAPTURE\nNo user content • disposable runner")
+          scene = SyntheticScene()
+          scene.setWindowTitle("Lens synthetic capture proof")
+          scene.showFullScreen()
+          deadline = time.monotonic() + 2
+          while time.monotonic() < deadline:
+              app.processEvents()
+              time.sleep(.02)
+          scene.grab().save("runtime-evidence/synthetic-source-widget.png")
+          capture = PortalCapture(timeout_ms=60000)
+          outcome = {}
+          def received(image):
+              outcome["state"] = "image"
+              outcome["image"] = image
+          capture.image_ready.connect(received)
+          capture.failed.connect(lambda message: outcome.update(state="failed", message=message))
+          capture.cancelled.connect(lambda: outcome.update(state="cancelled"))
+          helper = subprocess.Popen(["/usr/bin/python3", os.environ["RUNNER_TEMP"] + "/lens-consent.py"],
+                                    stdout=open("runtime-evidence/consent-helper.log", "w"),
+                                    stderr=subprocess.STDOUT)
+          capture.capture()
+          deadline = time.monotonic() + 70
+          while not outcome and time.monotonic() < deadline:
+              app.processEvents()
+              time.sleep(.02)
+          try:
+              helper.wait(timeout=5)
+          except subprocess.TimeoutExpired:
+              helper.terminate()
+              helper.wait(timeout=5)
+          proof = {"result": outcome.get("state", "timeout"), "detail": outcome.get("message"),
+                   "content": "synthetic four-color runner window", "user_content": False,
+                   "input_to_user_apps": False}
+          consent_path = Path("runtime-evidence/consent-actions.json")
+          proof["consent_actions"] = json.loads(consent_path.read_text()) if consent_path.exists() else []
+          try:
+              assert outcome.get("state") == "image", proof
+              image = outcome["image"]
+              assert image.save("runtime-evidence/portal-returned-screenshot.png")
+              proof["size"] = [image.width(), image.height()]
+              assert proof["size"] == [1280, 720], proof["size"]
+              assert helper.returncode == 0, helper.returncode
+              targets = ["#d02040", "#20b060", "#3050d0", "#e0b020"]
+              counts = dict.fromkeys(targets, 0)
+              for y in range(0, image.height(), 8):
+                  for x in range(0, image.width(), 8):
+                      color = image.pixelColor(x, y).name()
+                      if color in counts:
+                          counts[color] += 1
+              proof["sampled_synthetic_color_counts"] = counts
+              assert min(counts.values()) > 100, "Returned pixels do not match synthetic scene"
+              proof["corner_colors"] = [image.pixelColor(x, y).name() for x, y in
+                  [(50, 50), (1230, 50), (50, 670), (1230, 670)]]
+              assert proof["corner_colors"] == targets, proof["corner_colors"]
+              assert [item["name"] for item in proof["consent_actions"]] == ["Take", "Save"], proof
+              proof["verified"] = True
+          finally:
+              Path("runtime-evidence/screenshot-proof.json").write_text(json.dumps(proof, indent=2))
+              print(json.dumps(proof, indent=2))
+          scene.close()
           PY
+          cat > "$RUNNER_TEMP/lens-consent.py" <<'CONSENT'
+          import json, os, time
+          from pathlib import Path
+          import pyatspi
+          expected_pid = int(os.environ["LENS_PORTAL_PID"])
+          actions = []
+          def walk(node, depth=0):
+              if depth > 14:
+                  return
+              yield node
+              for child in node:
+                  if child is not None:
+                      yield from walk(child, depth + 1)
+          deadline = time.monotonic() + 55
+          for wanted in ("Take", "Save"):
+              clicked = False
+              while time.monotonic() < deadline and not clicked:
+                  desktop = pyatspi.Registry.getDesktop(0)
+                  for application in desktop:
+                      if application.get_process_id() != expected_pid:
+                          continue
+                      nodes = list(walk(application))
+                      tree = [{"name": node.name, "role": node.getRoleName()} for node in nodes]
+                      Path("runtime-evidence/consent-tree-" + wanted + ".json").write_text(json.dumps(tree, indent=2))
+                      for node in nodes:
+                          if node.name.replace("&", "") != wanted or node.getRoleName() != "push button":
+                              continue
+                          states = node.getState()
+                          if not states.contains(pyatspi.STATE_ENABLED) or not states.contains(pyatspi.STATE_SHOWING):
+                              continue
+                          action = node.queryAction()
+                          names = [action.getName(i) for i in range(action.nActions)]
+                          for index, name in enumerate(names):
+                              if name.lower() not in ("press", "click"):
+                                  continue
+                              accepted = action.doAction(index)
+                              assert accepted, (wanted, "accessibility action rejected")
+                              actions.append({"name": wanted, "role": node.getRoleName(),
+                                  "action": name, "pid": expected_pid, "accepted": bool(accepted)})
+                              Path("runtime-evidence/consent-actions.json").write_text(json.dumps(actions, indent=2))
+                              print(json.dumps(actions[-1]), flush=True)
+                              clicked = True
+                              break
+                          if clicked:
+                              break
+                  if not clicked:
+                      time.sleep(.25)
+              assert clicked, "No verified enabled portal button: " + wanted
+              if wanted == "Take":
+                  time.sleep(2)
+          CONSENT
           cat > "$RUNNER_TEMP/lens-session.sh" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
@@ -92,6 +221,8 @@ jobs:
           export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=5
           export WAYLAND_DISPLAY=wayland-lens QT_QPA_PLATFORM=wayland
           export LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software
+          export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1 LANG=C.UTF-8
+          mkdir -p "$HOME/Pictures"
           pids=()
           cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
           trap cleanup EXIT
@@ -107,7 +238,9 @@ jobs:
           wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
           backend="$(dpkg -L xdg-desktop-portal-kde | grep '/xdg-desktop-portal-kde$' | head -1)"
           frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
+          gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
           "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
+          export LENS_PORTAL_PID="$!"
           "$frontend" --verbose >runtime-evidence/portal.log 2>&1 & pids+=("$!")
           gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
           gdbus introspect --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop >runtime-evidence/portal-interfaces.txt
@@ -119,7 +252,7 @@ jobs:
         run: |
           echo "This is a hosted virtual KWin session, not an interactive user desktop." >> "$GITHUB_STEP_SUMMARY"
           echo "The probe builds the wheel, opens Lens readiness UI, reads real portal properties, and exercises CreateSession, keyboard SelectDevices, and Close." >> "$GITHUB_STEP_SUMMARY"
-          echo "It does not call Start or Notify, approve a consent dialog, capture screen pixels, or prove keyboard/pointer delivery. No routine suite or new test file is added." >> "$GITHUB_STEP_SUMMARY"
+          echo "The Screenshot probe attempts KDE Take/Save consent via the real portal accessibility controls, captures only a disposable synthetic runner scene, and checks returned pixels; consult screenshot-proof.json for the actual outcome. It does not call RemoteDesktop Start/Notify or send input into user content. No routine suite or new test file is added." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -95,3 +95,24 @@ invoke existing Lens workflows, not clicks or commands in the target app.
 
 The shared treatment uses the existing reduced-motion-aware feedback animation;
 metadata cannot add custom drawing, animation, scripts or executable code.
+
+## Native menu contributions
+
+Each applicable package provides its own submenu, named by the manifest's
+`name`. Its action titles are the command labels; compatibility declarations
+remain in tooltips and extension details. Lens itself supplies settings, About
+and Quit. The built-in workflow IDs remain the host capability allowlist,
+not a second set of feature commands injected into the menu.
+
+An action may include an optional `section` string (up to 96 characters).
+Actions with the same section stay together, separated from the next section.
+User ordering applies within a section. Existing version-1 manifests without
+this field remain valid. Python SDK authors can pass `section=` to `Action`.
+
+The bundled Discord package contributes selection, copy/export, notes, history
+and recording commands. The Screen Capture package contributes screenshot and
+capture-tool commands. Single-command contributions use shared host presentation:
+selection and recording show their current state; commands requiring a selection
+are disabled when empty; exporting offers the host's supported formats. Merely
+opening a menu does not execute a workflow. Existing host-command preferences
+migrate to their extension action IDs, including hidden commands and shortcuts.

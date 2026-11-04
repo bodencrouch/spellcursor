@@ -2,11 +2,13 @@
 import re
 import sys
 
+from .qt_dbus import completed_reply
+
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
 
 try:
-    from qtpy.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher, QDBusPendingReply, QDBusVariant
+    from qtpy.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher, QDBusVariant
 except ImportError:
     QDBusConnection = None
 
@@ -77,7 +79,7 @@ class InputStatusDialog(QDialog):
                     return
                 self._watcher = None
                 try:
-                    callback(QDBusPendingReply(done))
+                    callback(completed_reply(done))
                 except (TypeError, ValueError, RuntimeError, AttributeError):
                     self._finish('The desktop returned an unreadable capability response.')
                 finally:

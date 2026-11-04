@@ -2,7 +2,7 @@ name: Synthetic Sway ScreenCast pixels
 on:
   workflow_dispatch:
   push:
-    branches: [spellcursor/sway-frame-proof]
+    branches: [main, spellcursor/sway-frame-proof]
     paths: [.github/workflows/sway-frame-proof.yml]
 permissions:
   contents: read
@@ -176,11 +176,10 @@ jobs:
           dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME
           pipewire >frame-evidence/pipewire.log 2>&1 & pids+=("$!")
           wireplumber >frame-evidence/wireplumber.log 2>&1 & pids+=("$!")
-          backend="$(dpkg -L xdg-desktop-portal-wlr | grep '/xdg-desktop-portal-wlr$' | head -1)"
-          frontend="$(dpkg -L xdg-desktop-portal | grep '/xdg-desktop-portal$' | head -1)"
-          "$backend" --loglevel=DEBUG >frame-evidence/portal-wlr.log 2>&1 & pids+=("$!")
-          "$frontend" --verbose >frame-evidence/portal.log 2>&1 & pids+=("$!")
-          gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
+          # D-Bus activation owns each portal; starting a second backend races
+          # activation and can leave the winner without the synthetic config.
+          gdbus wait --session --activate --timeout 30 org.freedesktop.impl.portal.desktop.wlr
+          gdbus wait --session --activate --timeout 30 org.freedesktop.portal.Desktop
           .venv/bin/python "$RUNNER_TEMP/spellcursor-scene.py"
           SESSION
           dbus-run-session -- bash "$RUNNER_TEMP/sway-session.sh"

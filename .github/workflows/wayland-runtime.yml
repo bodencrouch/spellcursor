@@ -165,62 +165,72 @@ jobs:
           cat > "$RUNNER_TEMP/spellcursor-consent.py" <<'CONSENT'
           import json, os, time
           from pathlib import Path
-          import pyatspi
-          import dbus
+          import pyatspi, dbus
           session_bus = dbus.SessionBus()
           address = dbus.Interface(session_bus.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress()
-          accessibility_bus = dbus.bus.BusConnection(str(address))
-          bus_interface = dbus.Interface(accessibility_bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"), "org.freedesktop.DBus")
+          bus = dbus.bus.BusConnection(str(address))
+          daemon = dbus.Interface(bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"), "org.freedesktop.DBus")
           expected_pid = int(os.environ["SPELLCURSOR_PORTAL_PID"])
           actions = []
-          def walk(node, depth=0):
-              if depth > 14:
+          def walk(name, path, depth=0):
+              if depth > 14 or path == "/org/a11y/atspi/null":
                   return
-              yield node
-              for child in node:
-                  if child is not None:
-                      yield from walk(child, depth + 1)
+              if int(daemon.GetConnectionUnixProcessID(name)) != expected_pid:
+                  return
+              obj = bus.get_object(name, path)
+              accessible = dbus.Interface(obj, "org.a11y.atspi.Accessible")
+              props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+              label = str(props.Get("org.a11y.atspi.Accessible", "Name"))
+              role = str(accessible.GetRoleName())
+              yield obj, accessible, label, role, name, path
+              for child_name, child_path in accessible.GetChildren():
+                  yield from walk(str(child_name), str(child_path), depth + 1)
           deadline = time.monotonic() + 55
           for wanted in ("Take", "Save"):
               clicked = False
               while time.monotonic() < deadline and not clicked:
-                  desktop = pyatspi.Registry.getDesktop(0)
                   connections = []
-                  for name in bus_interface.ListNames():
+                  for name in daemon.ListNames():
                       try:
-                          connections.append({"bus_name": str(name), "pid": int(bus_interface.GetConnectionUnixProcessID(name))})
+                          if str(name).startswith(":") and int(daemon.GetConnectionUnixProcessID(name)) == expected_pid:
+                              connections.append(str(name))
                       except dbus.DBusException:
                           pass
-                  Path("runtime-evidence/accessibility-connections.json").write_text(json.dumps(connections, indent=2))
-                  observed = [{"name": a.name, "pid": a.get_process_id()} for a in desktop]
-                  Path("runtime-evidence/accessible-apps.json").write_text(json.dumps(observed, indent=2))
-                  for application in desktop:
-                      if application.get_process_id() != expected_pid:
+                  for name in connections:
+                      try:
+                          nodes = list(walk(name, "/org/a11y/atspi/accessible/root"))
+                      except dbus.DBusException as error:
+                          print(str(error), flush=True)
                           continue
-                      nodes = list(walk(application))
-                      tree = [{"name": node.name, "role": node.getRoleName()} for node in nodes]
+                      tree = [{"name": n[2], "role": n[3], "bus": n[4], "path": n[5]} for n in nodes]
                       Path("runtime-evidence/consent-tree-" + wanted + ".json").write_text(json.dumps(tree, indent=2))
-                      for node in nodes:
-                          if node.name.replace("&", "") != wanted or node.getRoleName() != "push button":
+                      for obj, accessible, label, role, bus_name, path in nodes:
+                          if label.replace("&", "") != wanted or role != "push button":
                               continue
-                          states = node.getState()
-                          if not states.contains(pyatspi.STATE_ENABLED) or not states.contains(pyatspi.STATE_SHOWING):
+                          state = accessible.GetState()
+                          def has(flag):
+                              value = int(flag)
+                              return bool(int(state[value // 32]) & (1 << (value % 32)))
+                          if not has(pyatspi.STATE_ENABLED) or not has(pyatspi.STATE_SHOWING):
                               continue
-                          action = node.queryAction()
-                          names = [action.getName(i) for i in range(action.nActions)]
-                          for index, name in enumerate(names):
-                              if name.lower() not in ("press", "click"):
+                          action = dbus.Interface(obj, "org.a11y.atspi.Action")
+                          for index, description in enumerate(action.GetActions()):
+                              action_name = str(description[0])
+                              if action_name.lower() not in ("press", "click"):
                                   continue
-                              accepted = action.doAction(index)
+                              assert int(daemon.GetConnectionUnixProcessID(bus_name)) == expected_pid
+                              accepted = bool(action.DoAction(index))
                               assert accepted, (wanted, "accessibility action rejected")
-                              actions.append({"name": wanted, "role": node.getRoleName(),
-                                  "action": name, "pid": expected_pid, "accepted": bool(accepted)})
+                              actions.append({"name": wanted, "role": role, "action": action_name,
+                                  "pid": expected_pid, "bus": bus_name, "path": path, "accepted": accepted})
                               Path("runtime-evidence/consent-actions.json").write_text(json.dumps(actions, indent=2))
                               print(json.dumps(actions[-1]), flush=True)
                               clicked = True
                               break
                           if clicked:
                               break
+                      if clicked:
+                          break
                   if not clicked:
                       time.sleep(.25)
               assert clicked, "No verified enabled portal button: " + wanted

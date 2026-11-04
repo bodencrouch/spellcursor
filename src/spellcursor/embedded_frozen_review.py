@@ -14,6 +14,12 @@ from .floating_overlay import DragHandle
 from .frozen_overlay import FrozenSpellcursor
 
 
+# Bound the new 2x raster before converting or scaling source pixels. At the
+# usual 32-bit pixel depth this is at most 64 MB, excluding the existing crop.
+_MAX_ZOOM_PIXELS = 16_000_000
+_MAX_ZOOM_DIMENSION = 16_384
+
+
 class EmbeddedFrozenSpellcursor(FrozenSpellcursor):
     """A frozen-image review that does not require top-level positioning."""
 
@@ -178,6 +184,9 @@ class EmbeddedFrozenSpellcursor(FrozenSpellcursor):
         steps = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
                  Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
         if event.key() in steps:
+            if self.busy or self._closed or self.target is None:
+                event.accept()
+                return
             dx, dy = steps[event.key()]
             amount = 10 if event.modifiers() & Qt.ShiftModifier else 1
             rect = QRect(self.geometry())
@@ -202,11 +211,30 @@ class EmbeddedFrozenSpellcursor(FrozenSpellcursor):
         self.popup.raise_()
 
     def show_zoom(self):
-        if self.last_capture is None or self.last_capture.isNull():
+        if self._closed or self.last_capture is None or self.last_capture.isNull():
             return
-        pixels = QPixmap.fromImage(self.last_capture)
-        magnified = pixels.scaled(pixels.width() * 2, pixels.height() * 2,
-                                 Qt.KeepAspectRatio, Qt.FastTransformation)
+        # Drop an earlier zoom without invalidating OCR or selected-text
+        # approval. A failed display allocation must not execute or re-approve
+        # any extension, or leave stale magnified pixels on screen.
+        self.zoom_popup.hide()
+        self.zoom_pixels.clear()
+        zoom_width = self.last_capture.width() * 2
+        zoom_height = self.last_capture.height() * 2
+        if (max(zoom_width, zoom_height) > _MAX_ZOOM_DIMENSION
+                or zoom_width * zoom_height > _MAX_ZOOM_PIXELS):
+            self.status.setText("FROZEN · 2× zoom is too large · select a smaller region")
+            return
+        try:
+            pixels = QPixmap.fromImage(self.last_capture)
+            if pixels.isNull():
+                raise ValueError("Could not allocate source pixmap")
+            magnified = pixels.scaled(zoom_width, zoom_height,
+                                     Qt.KeepAspectRatio, Qt.FastTransformation)
+            if magnified.isNull():
+                raise ValueError("Could not allocate magnified pixmap")
+        except (MemoryError, RuntimeError, ValueError):
+            self.status.setText("FROZEN · zoom unavailable · try a smaller region")
+            return
         self.zoom_pixels.setPixmap(magnified)
         self.zoom_pixels.resize(magnified.size())
         available = self.screen().availableGeometry()
@@ -219,3 +247,4 @@ class EmbeddedFrozenSpellcursor(FrozenSpellcursor):
         self.zoom_scroll.verticalScrollBar().setValue(0)
         self.zoom_popup.show()
         self.zoom_popup.raise_()
+        self.status.setText("FROZEN · showing selected source pixels at 2×")

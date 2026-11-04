@@ -33,33 +33,27 @@ jobs:
             sudo apt-get install -y qml6-module-qt5compat-graphicaleffects libegl-mesa0
             # KWin's virtual EGL backend uses VGEM for software buffer allocation.
             # These modules and device permissions exist only on this disposable VM.
-            if ! modinfo vgem >/dev/null 2>&1 || ! modinfo vkms >/dev/null 2>&1; then
+            if ! modinfo vgem >/dev/null 2>&1; then
               sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-            fi
-            # Reserve card0 only when the VM has no existing display device.
-            if [ ! -e /dev/dri/card0 ]; then
-              sudo modprobe vkms
             fi
             sudo modprobe vgem
             sudo udevadm settle
             mkdir -p runtime-evidence
+            software_node=""
             for node in /dev/dri/card[0-9]*; do
-              echo "$node $(readlink -f "/sys/class/drm/$(basename "$node")/device")"
-            done | tee runtime-evidence/software-drm-topology.txt
-            software_device="$(readlink -f /sys/class/drm/card1/device)"
-            case "$software_device" in
-              */vgem|*/vgem.*) ;;
-              *) echo "Expected the software VGEM device at card1" >&2; exit 1 ;;
-            esac
-            sudo chown "$(id -u):$(id -g)" /dev/dri/card1
-            mkdir -p runtime-evidence
+              device="$(readlink -f "/sys/class/drm/$(basename "$node")/device")"
+              echo "$node $device"
+              case "$device" in */vgem|*/vgem.*) software_node="$node" ;; esac
+            done >runtime-evidence/software-drm-topology.txt
+            cat runtime-evidence/software-drm-topology.txt
+            test -n "$software_node"
+            sudo chown "$(id -u):$(id -g)" "$software_node"
             ls -l /dev/dri >runtime-evidence/software-drm.txt
-            echo "$software_device" >>runtime-evidence/software-drm.txt
           fi
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence
-          dpkg-query -W kwin-wayland kwin-common xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt
+          dpkg-query -W kwin-wayland kwin-common libdrm2 libgbm1 xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt
           .venv/bin/python -m build --wheel --outdir runtime-evidence
       - name: Probe real KDE portal on an isolated virtual Wayland display
         shell: bash
@@ -322,6 +316,9 @@ jobs:
             echo "$QT_PLUGIN_PATH" >runtime-evidence/kwin-plugin-path.txt
             dbus-update-activation-environment QT_PLUGIN_PATH
           fi
+          # Current libdrm discovers faux VGEM devices normally. Avoid the
+          # legacy KWin CI fallback that hardcodes a different runner's card1.
+          if [ "$KDE_SESSION_VERSION" = 6 ]; then unset CI; fi
           KWIN_COMPOSE=O2 QT_DEBUG_PLUGINS=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
           for i in $(seq 1 100); do
             test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break

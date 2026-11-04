@@ -481,7 +481,7 @@ class WrapCanvas(QWidget):
             painter.drawImage(self.image_rect(), self.image)
         active = self.active_run()
         keep_selection_pin = bool(self._drag and self._drag['moved'] and self._hover < 0)
-        for run in self.selected_runs():
+        for run in self.selected_runs() if self._drag else []:
             if keep_selection_pin:
                 pin = QColor(A['accent'])
                 pin.setAlpha(180)
@@ -502,7 +502,7 @@ class WrapCanvas(QWidget):
             for run in self.selected_runs():
                 self._paint_border(painter, self.run_rect(run), QColor(A['committed']))
             if self.show_handle:
-                self._paint_shape(painter, self.handle_rect(), QColor(A['accent']))
+                self._paint_handle(painter, self.handle_rect())
         if self.hasFocus() and self._keyboard_focus and self._focus >= 0:
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(184,229,210,136), 1, Qt.DashLine))
@@ -558,9 +558,16 @@ class WrapCanvas(QWidget):
     @staticmethod
     def _paint_wand(painter, rect, color):
         """Paint a restrained wand: tapered wood, a warm tip, and one glint."""
+        if color.alpha() == 0:
+            return
+        painter.save()
+        painter.setOpacity(painter.opacity() * color.alphaF())
+        color = QColor(color)
+        color.setAlpha(255)
         size = A['circleSize']
-        scale = rect.width()/size
-        origin = rect.topLeft()
+        diameter = min(size, rect.width(), rect.height())
+        scale = diameter/size
+        origin = rect.center() - QPointF(diameter/2, diameter/2)
         point = lambda x, y: origin + QPointF(x*scale, y*scale)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(A.get('wandShaft', color.name())))
@@ -581,6 +588,7 @@ class WrapCanvas(QWidget):
         painter.drawPolygon([point(37, 7), point(37.8, 9.2), point(40, 10),
                              point(37.8, 10.8), point(37, 13), point(36.2, 10.8),
                              point(34, 10), point(36.2, 9.2)])
+        painter.restore()
 
     @staticmethod
     def _paint_border(painter, rect, color, radius=None, *, glow_amount=1):

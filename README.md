@@ -107,3 +107,14 @@ uses the current approved frame. See [scope and limits](docs/LIVE_X11.md).
 
 This is a floating over-source pixel viewer, not yet transparent frameless live
 OCR or language translation. The latter remains a separate extension concern.
+
+## Native snapshot entry point
+
+Run `lens --accessibility` (or the AppImage with `--accessibility`) to open the
+bundled capture/OCR tools without the Discord workspace or forced XWayland.
+The optional **Native screen snapshot** mode uses Qt6 Multimedia to take one
+frame from an explicitly selected screen, then stops capture before frozen
+review. Native Linux streaming is disabled until backend selection and pending portal
+cancellation are reliable; use the existing Screenshot portal or X11 mode. See [requirements, consent and current
+limits](docs/NATIVE_SCREEN_SNAPSHOT.md). Existing screenshot and local-image
+paths remain available; this does not establish live Wayland overlay support.

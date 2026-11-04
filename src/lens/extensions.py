@@ -221,26 +221,37 @@ def _identifier(value: Any, field: str) -> str:
     return value
 
 
-def _read_json(path: Path) -> dict[str, Any]:
+def _read_manifest(directory: Path) -> ExtensionPackage:
+    """Read a bounded regular file, then delegate metadata validation."""
+    path = directory / MANIFEST_FILENAME
     if path.is_symlink() or not path.is_file():
         raise ManifestError("manifest must be a regular file")
     try:
         with path.open("rb") as source:
             raw = source.read(MAX_MANIFEST_BYTES + 1)
-        if len(raw) > MAX_MANIFEST_BYTES:
-            raise ManifestError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes")
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except OSError as error:
+        raise ManifestError(f"manifest is not valid UTF-8 JSON: {error}") from error
+    return parse_manifest(raw, directory=directory)
+
+
+def parse_manifest(raw: bytes, *, directory: Path) -> ExtensionPackage:
+    """Parse bounded UTF-8 JSON metadata without filesystem access.
+
+    ``directory`` supplies package identity and provenance only; it need not
+    exist. Discovery owns file safety checks, while both discovery and the SDK
+    use this parser for duplicate keys, schema, limits and compatibility.
+    No package code is imported and no workflow is executed.
+    """
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise ManifestError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes")
+    try:
+        manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
     except ManifestError:
         raise
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as error:
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
         raise ManifestError(f"manifest is not valid UTF-8 JSON: {error}") from error
-    if not isinstance(value, dict):
+    if not isinstance(manifest, dict):
         raise ManifestError("manifest root must be an object")
-    return value
-
-
-def _parse_manifest(directory: Path) -> ExtensionPackage:
-    manifest = _read_json(directory / MANIFEST_FILENAME)
     expected = {"manifest_version", "id", "name", "version", "api_version",
                 "supported_apps", "platforms", "actions"}
     if not expected <= manifest.keys() or manifest.keys() - expected - {"message_provider"}:
@@ -399,7 +410,7 @@ def discover_extensions(
             diagnostics.append(ExtensionDiagnostic(directory, "package entry must be a real directory"))
             continue
         try:
-            package = _parse_manifest(directory)
+            package = _read_manifest(directory)
         except (ManifestError, OSError, ValueError, TypeError) as error:
             diagnostics.append(ExtensionDiagnostic(directory, str(error)))
             continue
@@ -427,6 +438,7 @@ __all__ = [
     "ExtensionDiagnostic",
     "ExtensionPackage",
     "discover_extensions",
+    "parse_manifest",
 ]
 
 
@@ -434,3 +446,4 @@ def action_command(action):
     """Return the single host command represented by a menu contribution."""
     workflow = getattr(action, 'workflow', ())
     return workflow[0] if len(workflow) == 1 else action.id
+

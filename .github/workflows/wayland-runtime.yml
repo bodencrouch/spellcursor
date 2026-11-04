@@ -30,7 +30,7 @@ jobs:
           sudo apt-get install -y kwin-wayland kwin-common xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
           sudo apt-get install -y libkf${{ matrix.kde }}service-bin
           if [ "${{ matrix.kde }}" = 6 ]; then
-            sudo apt-get install -y qml6-module-qt5compat-graphicaleffects
+            sudo apt-get install -y qml6-module-qt5compat-graphicaleffects xvfb x11-utils mesa-utils libegl-mesa0 libglx-mesa0
           fi
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
@@ -298,7 +298,19 @@ jobs:
             echo "$QT_PLUGIN_PATH" >runtime-evidence/kwin-plugin-path.txt
             dbus-update-activation-environment QT_PLUGIN_PATH
           fi
-          QT_DEBUG_PLUGINS=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
+          kwin_backend=(--virtual)
+          if [ "$KDE_SESSION_VERSION" = 6 ]; then
+            # KWin 6 Screenshot requires EGL; the GPU-less virtual backend only
+            # offers QPainter. A disposable X11 host supplies Mesa software EGL.
+            Xvfb :99 -screen 0 1280x720x24 -nolisten tcp +extension GLX >runtime-evidence/xvfb.log 2>&1 & pids+=("$!")
+            for i in $(seq 1 50); do
+              DISPLAY=:99 xdpyinfo >/dev/null 2>&1 && break
+              sleep .1
+            done
+            DISPLAY=:99 glxinfo -B >runtime-evidence/software-renderer.txt
+            kwin_backend=(--x11-display :99)
+          fi
+          KWIN_COMPOSE=O2 QT_DEBUG_PLUGINS=1 kwin_wayland "${kwin_backend[@]}" --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")
           for i in $(seq 1 100); do
             test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
             sleep .2

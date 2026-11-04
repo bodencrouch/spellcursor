@@ -84,8 +84,11 @@ class DeclarativeMessageAdapter:
         fields = declaration['field_prefixes']
         if not isinstance(fields, dict) or set(fields) != {'text', 'author', 'source_time'}:
             raise ValueError('invalid message field mappings')
-        self.field_prefixes = tuple((field, text(prefix)) for field, prefix in fields.items())
-        if len({prefix for _, prefix in self.field_prefixes}) != len(self.field_prefixes):
+        self.field_prefixes = tuple((field, strings(prefix, 8) if field == 'text'
+                                    and isinstance(prefix, list) else (text(prefix),))
+                                   for field, prefix in fields.items())
+        prefixes = [prefix for _, group in self.field_prefixes for prefix in group]
+        if len(set(prefixes)) != len(prefixes):
             raise ValueError('message field prefixes must differ')
         self.viewport_roles = strings(declaration['viewport_roles'])
 
@@ -110,8 +113,8 @@ class DeclarativeMessageAdapter:
                                parts[self.message_component])
 
     def content_field(self, accessible_id, message_id):
-        return next((field for field, prefix in self.field_prefixes
-                     if accessible_id == prefix + message_id), None)
+        return next((field for field, prefixes in self.field_prefixes
+                     if any(accessible_id == prefix + message_id for prefix in prefixes)), None)
 
     def to_declaration(self):
         return dict(version=MESSAGE_PROVIDER_VERSION, key=self.key,
@@ -120,7 +123,9 @@ class DeclarativeMessageAdapter:
             row_prefix=self.row_prefix, row_separator=self.row_separator,
             component_kinds=list(self.component_kinds),
             conversation_component=self.conversation_component, message_component=self.message_component,
-            field_prefixes=dict(self.field_prefixes), viewport_roles=list(self.viewport_roles))
+            field_prefixes={field: prefixes[0] if len(prefixes) == 1 else list(prefixes)
+                            for field, prefixes in self.field_prefixes},
+            viewport_roles=list(self.viewport_roles))
 
 
 def validate_message_adapter(adapter: MessageAdapter) -> None:

@@ -1,8 +1,8 @@
 """Software-painted selection over explicit frozen pixels and owner-supplied IDs."""
 import time
-from PySide6.QtCore import QPointF, QRect, QRectF, QEvent, Qt, Signal, QVariantAnimation, QEasingCurve
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QWidget
+from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, Qt, Signal, QVariantAnimation, QEasingCurve
+from qtpy.QtGui import QColor, QImage, QPainter, QPen
+from qtpy.QtWidgets import QApplication, QWidget
 from .appearance import APPEARANCE as A
 
 
@@ -58,13 +58,19 @@ class WrapCanvas(QWidget):
         self.setMinimumSize(240, 180)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.OpenHandCursor)
-        self.setAccessibleName('Frozen message selection')
-        self.setToolTip('Drag the circle onto a message. Ctrl toggles; Shift selects a range. Arrows navigate; Ctrl+arrows move focus. Ctrl+A selects all; Ctrl+C copies. Escape cancels a drag.')
+        self.setAccessibleName('Message selection wand')
+        self.setToolTip('Drag the wand onto a message. Ctrl toggles; Shift selects a range. Dropping in empty space keeps the current selection. Arrows navigate; Ctrl+arrows move focus. Ctrl+A selects all; Ctrl+C copies. Escape cancels a drag.')
         self._describe()
 
     @property
     def selected_ids(self):
         return tuple(i for i in self._order if i in self._selected)
+
+    @property
+    def selection_visibility(self):
+        visible = {target['id'] for target in self.targets}
+        visible_count = sum(ident in visible for ident in self.selected_ids)
+        return visible_count, len(self.selected_ids) - visible_count
 
     def set_source(self, image, targets, *, reset=False):
         ids = [t['id'] for t in targets]
@@ -179,7 +185,11 @@ class WrapCanvas(QWidget):
 
     def _describe(self):
         focused = self.targets[self._focus].get('text', '') if 0 <= self._focus < len(self.targets) else 'No message'
-        self.setAccessibleDescription(f'{len(self._selected)} selected. Focus: {focused}. {self.toolTip()}')
+        visible, retained = self.selection_visibility
+        summary = f'{len(self.selected_ids)} selected; {visible} visible'
+        if retained:
+            summary += f'; {retained} temporarily offscreen and retained by Spellcursor'
+        self.setAccessibleDescription(f'{summary}. Focus: {focused}. {self.toolTip()}')
 
     def _animate(self, value):
         rect = QRectF(value)
@@ -276,7 +286,15 @@ class WrapCanvas(QWidget):
         self.update()
 
     def event(self, event):
-        if event.type() in (QEvent.WindowDeactivate, QEvent.UngrabMouse) and getattr(self, '_drag', None):
+        # KWin may deactivate a Qt.Tool overlay when the pointer crosses into
+        # another app. Keep an in-flight drag alive so its AT-SPI point probe can
+        # recognize that app; pinned selection IDs remain committed throughout.
+        cross_app_drag = bool(self._drag and self._drag['moved']
+                              and event.type() == QEvent.WindowDeactivate)
+        if (event.type() in (QEvent.WindowDeactivate, QEvent.UngrabMouse)
+                and not cross_app_drag
+                and getattr(self, '_drag', None)
+                and not QApplication.mouseButtons() & Qt.LeftButton):
             self._cancel()
         return super().event(event)
 
@@ -305,8 +323,12 @@ class WrapCanvas(QWidget):
 
     def _drag_index(self, point):
         if self._drag['edge'] and self.targets:
-            return min(range(len(self.targets)), key=lambda i:
-                       abs(self.screen_rect(self.targets[i]['bounds']).center().y()-point.y()))
+            nearest = min(range(len(self.targets)), key=lambda i:
+                          abs(self.screen_rect(self.targets[i]['bounds']).center().y()-point.y()))
+            if self.screen_rect(self.targets[nearest]['bounds']).adjusted(
+                    -A['acquirePx'], -A['acquirePx'], A['acquirePx'], A['acquirePx']).contains(point):
+                return nearest
+            return -1
         if self._hover >= 0 and self.screen_rect(self.targets[self._hover]['bounds']).adjusted(-A['releasePx'],-A['releasePx'],A['releasePx'],A['releasePx']).contains(point):
             return self._hover
         return next((i for i,t in enumerate(self.targets)
@@ -370,7 +392,10 @@ class WrapCanvas(QWidget):
         elif index >= 0:
             self._choose(index, Qt.NoModifier if drag['moved'] else drag['modifiers'])
         elif drag['moved']:
-            self.set_selected([])
+            self._focus = drag['focus']
+            self._anchor = drag['anchor']
+            self._keyboard_focus = drag['keyboard_focus']
+            self.set_selected(drag['before'])
         self.update()
 
     def keyPressEvent(self, event):
@@ -447,7 +472,13 @@ class WrapCanvas(QWidget):
         if not self.image.isNull():
             painter.drawImage(self.image_rect(), self.image)
         active = self.active_run()
+        keep_selection_pin = bool(self._drag and self._drag['moved'] and self._hover < 0)
         for run in self.selected_runs():
+            if keep_selection_pin:
+                pin = QColor(A['accent'])
+                pin.setAlpha(180)
+                self._paint_border(painter, self.run_rect(run), pin)
+                continue
             if self._drag and self._drag['moved']:
                 if not self._drag['edge'] or run[0] == self._drag['edge'][1]:
                     continue
@@ -502,9 +533,7 @@ class WrapCanvas(QWidget):
         painter.drawRoundedRect(rect.adjusted(1,1,-1,-1), self._radius, self._radius)
         glyph = QColor(A['glyph'])
         glyph.setAlpha(round(255*self._glyph_alpha))
-        painter.setBrush(glyph)
-        for offset in (-6, 0, 6):
-            painter.drawEllipse(rect.center()+QPointF(offset,0), 1.5, 1.5)
+        self._paint_wand(painter, rect, glyph)
 
     @staticmethod
     def _paint_handle(painter, rect):
@@ -513,10 +542,34 @@ class WrapCanvas(QWidget):
         painter.drawRoundedRect(rect, A['circleSize']/2, A['circleSize']/2)
         painter.setPen(QPen(QColor(A['accent']), A['borderWidth']))
         painter.drawRoundedRect(rect, A['circleSize']/2, A['circleSize']/2)
+        WrapCanvas._paint_wand(painter, rect, QColor(A['glyph']))
+
+    @staticmethod
+    def _paint_wand(painter, rect, color):
+        """Paint a restrained wand: tapered wood, a warm tip, and one glint."""
+        size = A['circleSize']
+        scale = rect.width()/size
+        origin = rect.topLeft()
+        point = lambda x, y: origin + QPointF(x*scale, y*scale)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(A['glyph']))
-        for offset in (-6, 0, 6):
-            painter.drawEllipse(rect.center()+QPointF(offset,0), 1.5, 1.5)
+        painter.setBrush(QColor(A.get('wandShaft', color.name())))
+        painter.drawPolygon([point(13.8, 31.6), point(13.2, 29.8), point(29.8, 13.2),
+                             point(32.0, 12.8), point(31.6, 15.0), point(15.0, 31.6)])
+        painter.setPen(QPen(QColor(A.get('wandHighlight', color.name())), .8*scale,
+                            Qt.SolidLine, Qt.RoundCap))
+        painter.drawLine(point(15.2, 29.3), point(28.9, 15.6))
+        painter.setPen(Qt.NoPen)
+        tip = QColor(A.get('wandTip', A['glyph']))
+        painter.setBrush(tip)
+        painter.drawEllipse(point(32, 13.2), 1.7*scale, 1.7*scale)
+        painter.setPen(QPen(tip, 1.2*scale, Qt.SolidLine, Qt.RoundCap))
+        painter.drawLine(point(18.5, 27.5), point(20.5, 29.5))
+        # One quiet four-ray glint near the tip reads as a wand without a
+        # mascot-like starburst. Keep it as ordinary painter geometry for GPU-free hosts.
+        painter.setBrush(color)
+        painter.drawPolygon([point(37, 7), point(37.8, 9.2), point(40, 10),
+                             point(37.8, 10.8), point(37, 13), point(36.2, 10.8),
+                             point(34, 10), point(36.2, 9.2)])
 
     @staticmethod
     def _paint_border(painter, rect, color, radius=None, *, glow_amount=1):

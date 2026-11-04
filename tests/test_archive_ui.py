@@ -4,7 +4,7 @@ import json
 import os
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication
 from spellcursor.archive import ArchiveWindow, save_text
 from spellcursor.journal import Journal
 

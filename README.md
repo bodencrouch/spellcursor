@@ -118,3 +118,8 @@ review. Native Linux streaming is disabled until backend selection and pending p
 cancellation are reliable; use the existing Screenshot portal or X11 mode. See [requirements, consent and current
 limits](docs/NATIVE_SCREEN_SNAPSHOT.md). Existing screenshot and local-image
 paths remain available; this does not establish live Wayland overlay support.
+
+The existing one-shot Screenshot portal keeps cancelled requests alive only for
+bounded cleanup, rejects late results and limits decoded image size. Portal
+interaction and returned scope depend on the desktop backend; an interactive
+request is not a guaranteed picker. See [portal behavior and limits](docs/SCREENSHOT_PORTAL.md).

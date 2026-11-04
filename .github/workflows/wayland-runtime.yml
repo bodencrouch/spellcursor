@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [spellcursor/wayland-screenshot-proof]
-    paths: [.github/workflows/wayland-runtime.yml, src/spellcursor/portal_dbus.py]
+    paths: [.github/workflows/wayland-runtime.yml, src/spellcursor/portal_dbus.py, src/spellcursor/capture.py, src/spellcursor/input_status.py]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - name: Install hosted desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
+          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi xvfb x11-utils
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence
@@ -270,7 +270,17 @@ jobs:
           export AT_SPI_BUS_ADDRESS="$(/usr/bin/python3 -c 'import dbus; b=dbus.SessionBus(); print(dbus.Interface(b.get_object("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus").GetAddress())')"
           gdbus call --address "$AT_SPI_BUS_ADDRESS" --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/accessible/root --method org.a11y.atspi.Accessible.GetChildren >runtime-evidence/registry-ready.txt
           dbus-update-activation-environment AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON
-          QT_LOGGING_RULES='qt.accessibility.*=true' "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
+          # Qt5's Wayland bridge can activate before its async accessibility
+          # connection. Give only the consent frontend a disposable X11 display,
+          # with the accessibility address available synchronously as an X atom.
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >runtime-evidence/consent-xvfb.log 2>&1 & pids+=("$!")
+          for i in $(seq 1 50); do
+            DISPLAY=:99 xprop -root >/dev/null 2>&1 && break
+            sleep .1
+          done
+          DISPLAY=:99 xprop -root -f AT_SPI_BUS 8s -set AT_SPI_BUS "$AT_SPI_BUS_ADDRESS"
+          DISPLAY=:99 QT_QPA_PLATFORM=xcb QT_LOGGING_RULES='qt.accessibility.*=true' "$backend" >runtime-evidence/portal-kde.log 2>&1 & pids+=("$!")
+          gdbus wait --session --timeout 30 org.freedesktop.impl.portal.desktop.kde
 
           "$frontend" --verbose >runtime-evidence/portal.log 2>&1 & pids+=("$!")
           gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop

@@ -18,9 +18,10 @@ jobs:
           sudo apt-get install -y sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber dbus-x11 python3-gi python3-dbus gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-good libegl1 libxcb-cursor0 meson ninja-build pkg-config libpipewire-0.3-dev libwayland-dev wayland-protocols libinih-dev libgbm-dev libdrm-dev libsystemd-dev
           # 0.7 requires a DMA-BUF format even on a SHM-only software renderer.
           # Build the upstream 0.8.1 release, which supports the headless path.
-          git clone https://github.com/emersion/xdg-desktop-portal-wlr.git "$RUNNER_TEMP/portal-wlr-source"
+          git clone --depth 1 --branch v0.8.1 https://github.com/emersion/xdg-desktop-portal-wlr.git "$RUNNER_TEMP/portal-wlr-source"
           git -C "$RUNNER_TEMP/portal-wlr-source" checkout --detach v0.8.1
-          meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
+          # Upstream 0.8.1 omits unistd.h for close(); keep compiler checks enabled.
+          CFLAGS="-include unistd.h" meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
           ninja -C "$RUNNER_TEMP/portal-wlr-build"
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6]'

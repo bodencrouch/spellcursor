@@ -15,7 +15,7 @@ jobs:
       - name: Install hosted desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi
+          sudo apt-get install -y kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber dbus-x11 libegl1 libgl1-mesa-dri libxcb-cursor0 at-spi2-core python3-pyatspi libkf6service-bin
           python3 -m venv .venv
           .venv/bin/pip install -e '.[pyside6,linux-portal]' build
           mkdir -p runtime-evidence
@@ -251,7 +251,12 @@ jobs:
           pids=()
           cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
           trap cleanup EXIT
-          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
+          # Build the normal application registry from installed desktop files.
+          # KWin uses this metadata to recognize the real portal's interfaces.
+          mkdir -p "$XDG_CONFIG_HOME/menus"
+          printf '<Menu><Name>Applications</Name><DefaultAppDirs/><DefaultDirectoryDirs/><Include><All/></Include></Menu>\n' > "$XDG_CONFIG_HOME/menus/applications.menu"
+          kbuildsycoca6 --noincremental >runtime-evidence/application-registry.log 2>&1
           mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
           printf '[preferred]\ndefault=kde\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
           gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress
@@ -260,7 +265,7 @@ jobs:
           gdbus call --address "$AT_SPI_BUS_ADDRESS" --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/accessible/root --method org.a11y.atspi.Accessible.GetChildren >runtime-evidence/registry-ready.txt
           # KWin's Qt services can auto-activate the portals. Publish their full
           # environment first, and let D-Bus be their sole process owner.
-          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME QT_QPA_PLATFORM KDE_SESSION_VERSION AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON
+          dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME QT_QPA_PLATFORM KDE_SESSION_VERSION AT_SPI_BUS_ADDRESS QT_LINUX_ACCESSIBILITY_ALWAYS_ON
           pipewire >runtime-evidence/pipewire.log 2>&1 & pids+=("$!")
           wireplumber >runtime-evidence/wireplumber.log 2>&1 & pids+=("$!")
           kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen --socket "$WAYLAND_DISPLAY" >runtime-evidence/kwin.log 2>&1 & pids+=("$!")

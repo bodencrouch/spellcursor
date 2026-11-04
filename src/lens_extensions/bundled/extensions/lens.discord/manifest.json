@@ -1,0 +1,41 @@
+{
+  "actions": [
+    {
+      "description": "Open private notes for the focused message in Lens. The package receives no message or note data.",
+      "id": "lens.discord.message-notes",
+      "title": "Discord · Message notes",
+      "workflow": [
+        "lens.message.notes"
+      ]
+    },
+    {
+      "description": "Ask Lens to copy only the selected message text to the system clipboard.",
+      "id": "lens.discord.copy-selected",
+      "title": "Discord · Copy selected messages",
+      "workflow": [
+        "lens.copy_selected"
+      ]
+    },
+    {
+      "description": "Open the host JSON save dialog for selected messages. The package receives no export data.",
+      "id": "lens.discord.export-selected",
+      "title": "Discord · Export selected messages",
+      "workflow": [
+        "lens.export_selected"
+      ]
+    }
+  ],
+  "api_version": "1.0",
+  "id": "lens.discord",
+  "manifest_version": 1,
+  "name": "Discord",
+  "platforms": {
+    "linux": "compatible",
+    "macos": "unknown",
+    "windows": "unknown"
+  },
+  "supported_apps": [
+    "discord"
+  ],
+  "version": "0.1.0"
+}

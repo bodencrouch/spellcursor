@@ -166,6 +166,12 @@ class LiveLens(QWidget):
         self.stream.stop()
         if self.region.isEmpty():
             return
+        if self.window_mode and self.stream.window_id is None:
+            self.region = QRect()
+            self.start_button.setEnabled(False)
+            self.scope.setText('No region selected')
+            self.status.setText('Select a window and area again before starting capture.')
+            return
         if self.source_overlaps_viewer(self.region):
             self.status.setText('Move this Lens window outside the selected source area first.')
             return
@@ -173,7 +179,7 @@ class LiveLens(QWidget):
             'Read only the selected area of window "' + self.stream.window_title + '" up to five times per second, '
             'even when Lens or another window covers it? Covered private content in that window can be shown. '
             'This does not read whichever application happens to be on top. '
-            'Moving, resizing, hiding or closing the source stops capture. '
+            'Moving, resizing, hiding, closing or renaming the source stops capture. '
             if self.window_mode else
             'Start reading the selected screen rectangle up to five times per second? '
             'There is no system permission picker. Private messages, passwords or anything '
@@ -210,6 +216,9 @@ class LiveLens(QWidget):
         self.preview.resize(enlarged.size())
 
     def clear_frame(self, reason):
+        if self.window_mode and self.stream.window_id is None:
+            self.region = QRect()
+            self.scope.setText('No region selected')
         self.latest_image = QImage()
         self.freeze_button.setEnabled(False)
         self.preview.clear()

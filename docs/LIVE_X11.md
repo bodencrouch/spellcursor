@@ -14,7 +14,7 @@ Choose a specifically named normal application window, then drag a crop inside i
 
 This is privacy-sensitive: private content inside the approved source crop can be shown even when another window covers it. X11 is not a security isolation boundary and cannot promise protected-content behavior. Lens never changes X access controls, redirects windows, or falls back to root capture when this mode fails. It authenticates through the existing local X session, including existing FamilyWild Xauthority records unsupported by Python-Xlib's default matcher.
 
-The backend binds the explicit window ID and identity, watches client and ancestor geometry/lifecycle, and validates the compositor and pixel format. Moving, resizing, minimizing, shading, closing, changing desktop or changing source identity stops capture and requires selection and approval again. Stacking changes alone do not change the source.
+The backend binds the explicit window ID and identity (including title), watches client and ancestor geometry/lifecycle, and validates the compositor and pixel format. It names current backing storage for each frame rather than retaining a potentially stale pixmap across compositor redirection changes. Capability checks establish prerequisites only: the selected window must still have compatible redirected storage when capture begins and on each tick. Moving, resizing, minimizing, shading, closing, changing desktop, changing title or changing source identity stops capture and requires selection and approval again. Stacking changes alone do not change the source.
 
 ## Shared capture and review behavior
 
@@ -37,3 +37,5 @@ The host uses the backend-neutral `LiveCaptureSource` contract. Explicit `x11-re
 Authorized synthetic-window checks on the cloud X11 desktop verified updating counter pixels while Lens covered the source, with no recursive capture, and immediate stop/clear after source resize. This exercised the frame-backing implementation; the subsequent sibling-event invalidation guard received source review. Earlier AppImage checks verified screen-region capture/overlap stopping, local image loading, fullscreen review, local Tesseract OCR and freeze-to-review cleanup. No routine suite or new test files were used. These are narrow checks, not compositor or cross-platform certification.
 
 Before starting capture on a real desktop, obtain approval for the specific source and scope, including covered content for named-window mode. Earlier screenshot consent is not stream consent. The in-app per-run warning remains required.
+
+The e8560c8 AppImage also passed a named-window synthetic check: covered counter pixels changed, Freeze stopped capture, Stop/clear retired review and Quit closed Lens. The later fresh-pixmap/dead-selection hardening received source review and a focused inline UI check; native verification must be repeated on that newer artifact.

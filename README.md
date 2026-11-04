@@ -11,7 +11,7 @@ chmod +x Lens-0.1.0-x86_64.AppImage
 ./Lens-0.1.0-x86_64.AppImage
 ```
 
-The Fedora 44 x86_64 AppImage bundles Python, Qt/PySide6, AT-SPI bindings, Tesseract and English OCR data. Application code uses QtPy; the AppImage selects PySide6, while source installations can select PySide6, PyQt6 or PyQt5. The target is KDE Plasma Wayland with XWayland and an operating-system accessibility bus. Compatibility with other distributions is not established. On KDE Wayland the overlay uses XWayland for screen placement and input masks; explicit `QT_QPA_PLATFORM` overrides remain available.
+The Linux x86_64 AppImage bundles Python, Qt/PySide6, AT-SPI bindings, Tesseract and English OCR data. Application code uses QtPy; the AppImage selects PySide6, while source installations can select PySide6, PyQt6 or PyQt5. The original accessibility target is KDE Plasma Wayland with XWayland and an operating-system accessibility bus. Recent candidates were built and directly checked on Debian 13 X11; the bundled Python requires at least glibc 2.38, and other dependencies may require newer. Cross-distribution compatibility is not established. On KDE Wayland the overlay uses XWayland for screen placement and input masks; explicit `QT_QPA_PLATFORM` overrides remain available.
 
 Discord must expose its accessibility tree. This may require launching it with `--force-renderer-accessibility` and enabling the desktop accessibility bus. When capture is enabled, Lens can continue reading Discord's showing, non-minimized accessibility tree while Discord is behind another app. It still cannot see hidden or unloaded messages, and reports unavailable capture instead of inventing identities.
 
@@ -93,3 +93,17 @@ use its explicit capture button. Existing Discord observation behavior remains
 unchanged. The overlay implementation and manifest are included in source/wheel
 installs, with no examples-directory dependency. See
 [the bundled accessibility guide](docs/BUNDLED_ACCESSIBILITY.md).
+
+## Live pixel lenses
+
+**Open accessibility Lens** offers a screen-region magnifier and a separate
+**Live X11 named-window lens**. Both open stopped and require explicit per-run
+confirmation. Named-window mode can read covered content from the specifically
+selected application crop and can overlap it without recursive capture. It needs
+a compatible XComposite compositor, one screen at 100% scale and the optional
+`linux-window` dependency for source installs. It does not fall back to root
+capture if unavailable. **Freeze for OCR / extension review** stops capture and
+uses the current approved frame. See [scope and limits](docs/LIVE_X11.md).
+
+This is a floating over-source pixel viewer, not yet transparent frameless live
+OCR or language translation. The latter remains a separate extension concern.

@@ -200,8 +200,10 @@ class LiveX11Window(QObject):
             _eligibility()
             d = _connect()
             _compositor(d)
-            supported, detail = True, ('Explicit named-window crop through XComposite, up to 5 fps. '
-                                       'Overlapping windows are excluded; moving or hiding the source stops capture.')
+            supported, detail = True, ('Eligible for explicit XComposite window crops, up to 5 fps; '
+                                       'the chosen window must already be redirected by the compositor. '
+                                       'Overlapping windows are excluded. Moving, hiding, or renaming '
+                                       'the source stops capture and requires a new selection.')
         except Exception as exc:
             supported, detail = False, 'Window capture unavailable: ' + str(exc)
         finally:
@@ -222,6 +224,11 @@ class LiveX11Window(QObject):
 
     def _on_error(self, error, request):
         operation = type(request).__name__ if request is not None else 'X11 request'
+        if operation == 'NameWindowPixmap' and type(error).__name__ == 'BadMatch':
+            self._errors.append('The selected backing is no longer visible or is not redirected '
+                                'by the compositor (possibly fullscreen or bypassing compositing). '
+                                'Lens will not redirect it.')
+            return 1
         self._errors.append('%s: %s (major=%s, minor=%s)' % (
             operation, type(error).__name__,
             getattr(error, 'major_opcode', '?'), getattr(error, 'minor_opcode', '?')))
@@ -267,8 +274,7 @@ class LiveX11Window(QObject):
 
     def select_window(self, window_id, title=''):
         """Bind the explicit ID on a live connection, not focus or title lookup."""
-        self.stop()
-        self._close_selection()
+        self.close()
         try:
             from Xlib import X
             _eligibility()
@@ -402,23 +408,50 @@ class LiveX11Window(QObject):
             self.blocked = blocked
             self._validate()
             self._check_format()
-            # Name only existing compositor storage. BadMatch fails closed:
-            # no redirect request, root drawable, or alternative capture path.
-            self._pixmap = self._backing.composite_name_window_pixmap(onerror=self._on_error)
-            self._sync()
-            geo = self._pixmap.get_geometry()
-            if (geo.depth != 24 or geo.width != self._backing_geometry.width()
-                    or geo.height != self._backing_geometry.height()):
-                raise RuntimeError('Unexpected Composite pixmap geometry.')
+            self._renew_pixmap()
             self._validate()
             self.timer.start()
             return True
         except Exception as exc:
-            self.stop('Window capture stopped: ' + str(exc))
-            self._close_selection()
+            self._stop('Window capture stopped: ' + str(exc), clear_selection=True)
             return False
 
+    def _renew_pixmap(self):
+        # A named pixmap keeps old storage alive even after compositor
+        # unredirection/re-redirection, which need not cause a geometry event.
+        # Re-name the exact bound backing for every frame; never read an old
+        # pixmap after a naming failure or try a different drawable.
+        previous, self._pixmap = self._pixmap, None
+        if previous is not None:
+            previous.free(onerror=self._on_error)
+            self._sync()
+        rejected = []
+
+        def naming_error(error, request):
+            rejected.append(True)
+            return self._on_error(error, request)
+
+        candidate = self._backing.composite_name_window_pixmap(onerror=naming_error)
+        try:
+            self._sync()
+        except Exception:
+            if rejected:
+                # The server explicitly refused creation. Release only the
+                # local ID; FreePixmap would refer to a nonexistent resource.
+                candidate.display.free_resource_id(candidate.id)
+            # An uncertain connection outcome is cleaned by closing the display
+            # in the failure handler, rather than retrying or guessing success.
+            raise
+        self._pixmap = candidate
+        geo = self._pixmap.get_geometry()
+        if (geo.depth != 24 or geo.width != self._backing_geometry.width()
+                or geo.height != self._backing_geometry.height()):
+            raise RuntimeError('Unexpected Composite pixmap geometry.')
+
     def stop(self, reason='Stopped; pixels cleared'):
+        self._stop(reason)
+
+    def _stop(self, reason, *, clear_selection=False):
         self._serial += 1
         self.timer.stop()
         pixmap, self._pixmap = self._pixmap, None
@@ -431,12 +464,13 @@ class LiveX11Window(QObject):
         self.region = QRect()
         self.screen = None
         self.blocked = None
+        if clear_selection:
+            self._close_selection()
         self.stopped.emit(reason)
 
     def close(self):
         """Dispose the selected connection when the owning UI is closed."""
-        self.stop()
-        self._close_selection()
+        self._stop('Stopped; pixels cleared', clear_selection=True)
 
     def _close_selection(self):
         d, self._display = self._display, None
@@ -466,6 +500,8 @@ class LiveX11Window(QObject):
             if serial != self._serial or not self.is_active():
                 return
             self._validate()
+            self._renew_pixmap()
+            self._validate()
             local = self.region.translated(-self._backing_geometry.topLeft())
             reply = self._pixmap.get_image(local.x(), local.y(), local.width(),
                                           local.height(), X.ZPixmap, 0xffffff)
@@ -479,5 +515,4 @@ class LiveX11Window(QObject):
             if serial == self._serial and self.is_active():
                 self.frame.emit(QPixmap.fromImage(image))
         except Exception as exc:
-            self.stop('Window capture stopped: ' + str(exc))
-            self._close_selection()
+            self._stop('Window capture stopped: ' + str(exc), clear_selection=True)

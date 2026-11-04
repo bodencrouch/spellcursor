@@ -61,7 +61,8 @@ class CaptureSession:
     `user_initiated` is a host contract, not a security boundary: bind request()
     only to an explicit capture command, never a startup hook or recurring timer.
     A new request or cancellation drops this session's previous image reference.
-    The host must also clear its canvas/derived OCR on every non-ready event.
+    Hosts must invalidate derived OCR when a new request starts. A previously
+    reviewed snapshot may remain in the host, but is not the session's new frame.
     """
 
     def __init__(self, factory: Factory, on_change: Callable[[str], None],
@@ -161,44 +162,104 @@ class PortalScreenshotOperation:
 
     Create and start on the Qt GUI thread. Request interactive UI as a hint;
     the portal may return a full desktop, not just the floating spellcursor region.
+    An optional delay lets the host hide its windows before requesting pixels.
+    Injected signal backends are borrowed, never deleted, and must suppress
+    stale signals after cancellation before accepting another capture.
     """
 
-    def __init__(self, result: Result, *, parent=None, parent_window: str = ""):
+    def __init__(self, result: Result, *, parent=None, parent_window: str = "",
+                 delay_ms: int = 0, capture=None):
         self._result = result
         self._parent = parent
         self._parent_window = parent_window
-        self._capture = None
+        self._delay_ms = delay_ms
+        self._capture = capture
+        self._owns_capture = capture is None
+        self._started = False
+        self._requested = False
         self._finished = False
+        self._timer = None
+        self._connections = []
 
     def start(self) -> None:
-        if self._finished or self._capture is not None:
+        if self._started or self._finished:
             raise RuntimeError("Screenshot operations are single-use")
-        from spellcursor.capture import PortalCapture
-        capture = self._capture = PortalCapture(parent=self._parent)
-        capture.image_ready.connect(lambda image: self._finish("image", image))
-        capture.cancelled.connect(lambda: self._finish("cancelled", None))
-        capture.failed.connect(lambda message: self._finish("failed", message))
-        capture.cleanup_finished.connect(self._cleanup_finished)
-        capture.capture(self._parent_window)
+        self._started = True
+        if self._capture is None:
+            from spellcursor.capture import PortalCapture
+            self._capture = PortalCapture(parent=self._parent)
+        capture = self._capture
+        self._connections = [
+            (capture.image_ready, lambda image: self._finish("image", image)),
+            (capture.cancelled, lambda: self._finish("cancelled", None)),
+            (capture.failed, lambda message: self._finish("failed", message)),
+        ]
+        for signal, callback in self._connections:
+            signal.connect(callback)
+        if self._owns_capture:
+            capture.cleanup_finished.connect(self._cleanup_finished)
+        if self._delay_ms:
+            from qtpy.QtCore import QTimer
+            self._timer = QTimer(self._parent, singleShot=True, interval=self._delay_ms)
+            self._timer.timeout.connect(self._request)
+            self._timer.start()
+        else:
+            self._request()
+
+    def _request(self) -> None:
+        if self._finished:
+            return
+        self._stop_timer()
+        self._requested = True
+        try:
+            if self._parent_window:
+                self._capture.capture(self._parent_window)
+            else:
+                self._capture.capture()
+        except Exception as error:
+            self._finish("failed", str(error))
+            # A backend may have acquired resources before raising.
+            capture = self._capture
+            if capture is not None:
+                try:
+                    capture.cancel()
+                except Exception:
+                    pass
 
     def cancel(self) -> None:
         if self._finished:
             return
         capture = self._capture
+        requested = self._requested
         try:
-            if capture is not None:
+            if capture is not None and requested:
                 capture.cancel()
         finally:
             self._finish("cancelled", None)
-        if capture is not None:
+            if self._owns_capture and not requested:
+                self._cleanup_finished()
+        if capture is not None and requested:
             # Local invalidation is immediate, but asynchronous Close cannot
             # promise the desktop chooser has gone away (including on exit).
             raise RuntimeError("Cancelled locally; the desktop dialog may need closing")
+
+    def _stop_timer(self) -> None:
+        timer, self._timer = self._timer, None
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
 
     def _finish(self, outcome: str, value: Any) -> None:
         if self._finished:
             return
         self._finished = True
+        self._stop_timer()
+        for signal, callback in self._connections:
+            try:
+                signal.disconnect(callback)
+            except (TypeError, RuntimeError):
+                pass
+        self._connections.clear()
         self._result(outcome, value)
 
     def _cleanup_finished(self) -> None:

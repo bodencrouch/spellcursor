@@ -1,5 +1,6 @@
 """Compact software-painted desktop overlay and durable observed-message actions."""
 from pathlib import Path
+from dataclasses import replace
 import math
 from datetime import datetime, timezone
 import json
@@ -11,7 +12,6 @@ from qtpy.QtWidgets import (QApplication, QFileDialog, QMenu, QMessageBox,
     QGraphicsOpacityEffect, QShortcut)
 
 from .accessibility import AccessibilityCapture
-from .bundled_extensions import DEFAULT_ADAPTER
 from .archive import ArchiveWindow, save_text
 from .journal import Journal, export_records
 from .spool import ObservationSpool, SpoolError, SpoolFull
@@ -119,7 +119,8 @@ class ReadingShade(QWidget):
 
 
 class DesktopSpellcursor(WrapCanvas):
-    def __init__(self, journal=None, source=None):
+    def __init__(self, journal=None, source=None, *, provider=None, providers=None,
+                 catalog=None, source_factory=None):
         super().__init__()
         self.setWindowTitle('Spellcursor · Message wrap')
         self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -130,7 +131,13 @@ class DesktopSpellcursor(WrapCanvas):
         self._owns_journal = journal is None
         path = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / 'observations.sqlite3'
         self.journal = journal if journal is not None else Journal(path)
-        self.source = source if source is not None else AccessibilityCapture(parent=self)
+        self.provider = provider
+        self.message_providers = dict(providers or {})
+        if provider is not None:
+            self.message_providers.setdefault(provider.key, provider)
+        self._source_factory = source_factory or (lambda policy: AccessibilityCapture(adapter=policy, parent=self))
+        self.source = source if source is not None else self._source_factory(provider)
+        self._source_connections = []
         self._message_source_active = False
         self._ignore_snapshots_until_started = False
         self._generic_target = None
@@ -172,9 +179,8 @@ class DesktopSpellcursor(WrapCanvas):
         self.history.erase_requested.connect(self.erase_local_history)
         self.snapshot_window = None
         self.accessibility_window = None
-        app_data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
-        from .bundled_extensions import load_action_catalog
-        self.extension_catalog = load_action_catalog(app_data, app_id=DEFAULT_ADAPTER.key, platform=current_platform())
+        from .extensions import ExtensionCatalog
+        self.extension_catalog = replace(catalog, app_id=provider.key if provider else None) if catalog else ExtensionCatalog((), (), None, current_platform())
         self._action_specs = {action.id: action for action in self.extension_catalog.actions}
         from .desktop_menu import migrate_action_preferences
         migrate_action_preferences(self._action_specs.values())
@@ -232,10 +238,7 @@ class DesktopSpellcursor(WrapCanvas):
         self.shade = ReadingShade(self)
         self.handles = []
         self.animation.stateChanged.connect(self.update_mask)
-        self.source.snapshot_ready.connect(self.accept_snapshot)
-        self.source.failed.connect(self.source_failed)
-        if hasattr(self.source, 'element_ready'):
-            self.source.element_ready.connect(self.accept_element)
+        self._connect_source()
         self.selection_changed.connect(self.remember_selection)
         self.copy_requested.connect(self.copy_selection)
         geometry = QApplication.primaryScreen().virtualGeometry()
@@ -247,9 +250,6 @@ class DesktopSpellcursor(WrapCanvas):
         self.setAccessibleName('Spellcursor message wrap')
         self.setToolTip('')
         self.update_mask()
-        self.source.allow_inactive = lambda: bool(self.running or (self.scope and self.targets
-            and QApplication.applicationState() == Qt.ApplicationActive
-            and QApplication.activeWindow() is self))
         self.tray = None
         if self._owns_journal and QSystemTrayIcon.isSystemTrayAvailable():
             icon = QPixmap(46,46)
@@ -267,11 +267,107 @@ class DesktopSpellcursor(WrapCanvas):
         # The user requested continuous local backup by default. They can pause
         # it from the wand menu or tray; paused state is remembered on restart.
         self._startup_timer = QTimer(self, singleShot=True)
-        if self._owns_journal and QSettings().value('captureEnabled', True, type=bool):
+        if self._owns_journal and self.provider is not None and QSettings().value('captureEnabled', True, type=bool):
             self._startup_timer.timeout.connect(self.start_capture)
         else:
             self._startup_timer.timeout.connect(self.recover_pending)
         self._startup_timer.start(0)
+
+    @property
+    def provider_name(self):
+        return self.provider.display_name if self.provider else 'message source'
+
+    @property
+    def provider_source(self):
+        return self.provider.source_name if self.provider else 'accessibility'
+
+    @property
+    def provider_identity(self):
+        return self.provider.identity_name if self.provider else 'provider-message-id'
+
+    def _connect_source(self):
+        source = self.source
+        def snapshot(value):
+            if self.source is source:
+                self.accept_snapshot(value)
+        def failed(value):
+            if self.source is source:
+                self.source_failed(value)
+        def element(value):
+            if self.source is source:
+                self.accept_element(value)
+        self._source_connections = [(source.snapshot_ready, snapshot), (source.failed, failed)]
+        if hasattr(source, 'element_ready'):
+            self._source_connections.append((source.element_ready, element))
+        for signal, callback in self._source_connections:
+            signal.connect(callback)
+        source.allow_inactive = lambda: bool(self.running or (self.scope and self.targets
+            and QApplication.applicationState() == Qt.ApplicationActive
+            and QApplication.activeWindow() is self))
+
+    def _disconnect_source(self):
+        for signal, callback in self._source_connections:
+            try:
+                signal.disconnect(callback)
+            except (RuntimeError, TypeError):
+                pass
+        self._source_connections = []
+
+    def set_message_provider(self, key):
+        """Replace a source without mixing late reads, selections or provenance."""
+        provider = self.message_providers.get(key) if key is not None else None
+        if key is not None and provider is None:
+            self.status('That message source is unavailable.')
+            return False
+        if provider is self.provider:
+            return True
+        if self.note_editor is not None and self.note_editor.isVisible() and not self.note_editor.close():
+            return False
+        if not self.flush_pending():
+            return False
+        # Construct first so a failure leaves the existing source in service.
+        try:
+            replacement = self._source_factory(provider)
+        except Exception:
+            self.status('The message source could not be started.')
+            return False
+        was_running = self.running
+        self.pause_capture()
+        self._startup_timer.stop()
+        previous = self.source
+        self._disconnect_source()
+        self.source = replacement  # Queued callbacks also check this identity.
+        self.provider = provider
+        self._connect_source()
+        self._loading = True
+        try:
+            self._cancel()
+            self.scope = ''
+            self._saved_selection = ()
+            self._reading_records = {}
+            self.retire_reader_documents(list(self._reader_documents))
+            self.set_source(self._blank, [], reset=True)
+            self._message_source_active = False
+            self.show_handle = True
+        finally:
+            self._loading = False
+        if previous.parent() is self:
+            previous.deleteLater()
+        self.extension_catalog = replace(self.extension_catalog, app_id=key)
+        self._action_specs = {action.id: action for action in self.extension_catalog.actions}
+        self._install_action_shortcuts()
+        if self._owns_journal:
+            QSettings().setValue('messageProvider', key or '')
+        if self.tray is not None:
+            self.tray.setContextMenu(self.build_menu())
+        self.update_mask()
+        self.update()
+        if was_running and provider is not None:
+            self.start_capture()
+        else:
+            self.status(f'Message source: {self.provider_name}. Recording is paused.' if provider
+                        else 'Choose a message source in Settings to record messages.')
+        return True
 
     @Slot()
     def update_mask(self):
@@ -622,7 +718,7 @@ class DesktopSpellcursor(WrapCanvas):
         try:
             if not self._capture_session_id:
                 self._capture_session_id = self.journal.start_capture_session(
-                    DEFAULT_ADAPTER.source_name)
+                    self.provider_source)
             if had_gap:
                 recorded = self.journal.record_capture_status(self._capture_session_id,
                     status='Coverage tracking resumed; the earlier interval may be incomplete.',
@@ -638,7 +734,7 @@ class DesktopSpellcursor(WrapCanvas):
         self._coverage_retry.stop()
         self._coverage_warning = ''
         if self.tray is not None:
-            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is active. Right-click to pause.')
+            self.tray.setToolTip(f'Spellcursor · {self.provider_name} accessibility backup is active. Right-click to pause.')
         self.status(self._status)
         return True
 
@@ -655,6 +751,9 @@ class DesktopSpellcursor(WrapCanvas):
             self._capture_session_id = ''
 
     def start_capture(self):
+        if self.provider is None:
+            self.status('Choose a message source in Settings before recording.')
+            return False
         if self.running:
             return
         if not self._ensure_spool():
@@ -668,9 +767,9 @@ class DesktopSpellcursor(WrapCanvas):
         if self._owns_journal:
             QSettings().setValue('captureEnabled', True)
         if self.tray is not None:
-            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is active. Right-click to pause.')
+            self.tray.setToolTip(f'Spellcursor · {self.provider_name} accessibility backup is active. Right-click to pause.')
         self.source.start()
-        self.status(f'Observing {DEFAULT_ADAPTER.display_name} and backing up exposed messages locally.')
+        self.status(f'Observing {self.provider_name} and backing up exposed messages locally.')
 
     def pause_capture(self):
         if self._ignore_snapshots_until_started and not self.running:
@@ -680,7 +779,7 @@ class DesktopSpellcursor(WrapCanvas):
         if self._owns_journal:
             QSettings().setValue('captureEnabled', False)
         if self.tray is not None:
-            self.tray.setToolTip(f'Spellcursor · {DEFAULT_ADAPTER.display_name} accessibility backup is paused. Right-click to resume.')
+            self.tray.setToolTip(f'Spellcursor · {self.provider_name} accessibility backup is paused. Right-click to resume.')
         self.source.stop()
         self.finish_capture_session('Paused by user')
         self.selecting = False
@@ -715,8 +814,8 @@ class DesktopSpellcursor(WrapCanvas):
         observations = [dict(scope=scope, message_id=message['id'],
             text=message['text'], author=message.get('author',''),
             source_time=message.get('source_time',''),
-            source=message.get('source',DEFAULT_ADAPTER.source_name),
-            identity=message.get('identity',DEFAULT_ADAPTER.identity_name), observed_at=at,
+            source=message.get('source',self.provider_source),
+            identity=message.get('identity',self.provider_identity), observed_at=at,
             accessible_details=message.get('accessible_details')) for message in snapshot['messages']]
         # The whole visible batch reaches the private durable spool before any
         # journal checkpoint or observation write is attempted.
@@ -1205,6 +1304,9 @@ class DesktopSpellcursor(WrapCanvas):
 
     def _run_extension_action(self, action):
         """Run a validated sequence of Spellcursor-owned actions after explicit invocation."""
+        if self._action_specs.get(action.id) != action:
+            self.status('That extension command is no longer available for this message source.')
+            return
         if len(action.workflow) > 1:
             answer = QMessageBox.question(
                 self, action.title, f"Run this sequence of {len(action.workflow)} Spellcursor actions?",
@@ -1223,6 +1325,7 @@ class DesktopSpellcursor(WrapCanvas):
         settings = QSettings()
         order = settings.value('actionOrder', [], type=list)
         hidden = settings.value('hiddenActions', [], type=list)
+        edited_ids = set(self._action_specs)
         dialog = ActionSettingsDialog(
             self.extension_catalog.actions, order=order, hidden=hidden,
             shortcuts=self._shortcut_bindings,
@@ -1233,9 +1336,26 @@ class DesktopSpellcursor(WrapCanvas):
         values = dialog.values()
         if not values:
             return
-        settings.setValue('actionOrder', values['order'])
-        settings.setValue('hiddenActions', values['hidden'])
-        settings.setValue('actionShortcuts', json.dumps(values['shortcuts'], sort_keys=True))
+        # Only replace the commands shown in this provider's dialog. Keep other
+        # providers' positions, visibility and bindings across source switches.
+        remaining = iter(values['order'])
+        merged_order = [next(remaining, None) if ident in edited_ids else ident for ident in order]
+        merged_order.extend(remaining)
+        merged_order = list(dict.fromkeys(ident for ident in merged_order if ident is not None))
+        merged_hidden = [ident for ident in hidden if ident not in edited_ids]
+        merged_hidden.extend(values['hidden'])
+        try:
+            merged_shortcuts = json.loads(settings.value('actionShortcuts', '{}'))
+        except (TypeError, ValueError):
+            merged_shortcuts = {}
+        if not isinstance(merged_shortcuts, dict):
+            merged_shortcuts = {}
+        merged_shortcuts = {ident: value for ident, value in merged_shortcuts.items()
+                            if ident not in edited_ids}
+        merged_shortcuts.update(values['shortcuts'])
+        settings.setValue('actionOrder', merged_order)
+        settings.setValue('hiddenActions', list(dict.fromkeys(merged_hidden)))
+        settings.setValue('actionShortcuts', json.dumps(merged_shortcuts, sort_keys=True))
         self._install_action_shortcuts()
         if self.tray is not None:
             self.tray.setContextMenu(self.build_menu())
@@ -1279,7 +1399,7 @@ class DesktopSpellcursor(WrapCanvas):
         # away from the current app until the user actually interacts with Spellcursor.
         # A pointer press continues through WrapCanvas.mousePressEvent, which
         # assigns Spellcursor focus for in-mode keyboard navigation and shortcuts.
-        self.status(f'Selection mode · Ctrl toggles, Shift extends. Escape returns clicks to {DEFAULT_ADAPTER.display_name}.')
+        self.status(f'Selection mode · Ctrl toggles, Shift extends. Escape returns clicks to {self.provider_name}.')
 
     def end_selection(self):
         self.selecting = False
@@ -1411,7 +1531,7 @@ class DesktopSpellcursor(WrapCanvas):
             self.finish_capture_session('Spellcursor closed; automatic resume enabled')
         if self.tray is not None:
             self.tray.hide()
-        self.source.snapshot_ready.disconnect(self.accept_snapshot)
+        self._disconnect_source()
         self.history.close()
         self.shade.close()
         if self._owns_journal:

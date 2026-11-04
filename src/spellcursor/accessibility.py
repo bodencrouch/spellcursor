@@ -25,12 +25,9 @@ class _BusUnavailable(Exception):
 
 # Public types retain their historical import path for existing callers.
 from .message_adapters import MessageIdentity, MessageAdapter
-from .bundled_extensions import (DEFAULT_MESSAGE_ADAPTER,
-    load_bundled_message_adapters, validate_message_adapter)
-# Compatibility alias only; all Discord behavior lives in the bundled extension.
-from spellcursor_extensions.discord import DiscordMessageAdapter
+from .message_adapters import DeclarativeMessageAdapter, validate_message_adapter
 
-_ADAPTERS: dict[str, MessageAdapter] = load_bundled_message_adapters()
+_ADAPTERS: dict[str, MessageAdapter] = {}
 
 
 def register_adapter(adapter: MessageAdapter):
@@ -42,7 +39,10 @@ def register_adapter(adapter: MessageAdapter):
 
 
 def _resolve_adapter(adapter):
+    if adapter is None:
+        raise ValueError('message source has not been selected')
     if not isinstance(adapter, str):
+        validate_message_adapter(adapter)
         return adapter
     try:
         return _ADAPTERS[adapter]
@@ -69,7 +69,7 @@ def _open_accessibility_bus():
         raise _BusUnavailable from error
 
 
-def read_snapshot(*, application=None, adapter=DEFAULT_MESSAGE_ADAPTER, process_id=None, max_nodes=6000,
+def read_snapshot(*, application=None, adapter=None, process_id=None, max_nodes=6000,
                   timeout=DEFAULT_READ_TIMEOUT, cancelled=None, allow_inactive=False,
                   _visible_nodes=None):
     """Return visible, exactly identified rows. Incomplete reads retain no deletion meaning.
@@ -268,7 +268,7 @@ def read_snapshot(*, application=None, adapter=DEFAULT_MESSAGE_ADAPTER, process_
                     active_visible_window_seen = True
                 window = bounds(node)
                 viewport = window
-            elif role in ('scroll pane', 'list', 'section', 'panel', 'landmark'):
+            elif role in getattr(adapter, 'viewport_roles', ('scroll pane', 'list', 'section', 'panel', 'landmark')):
                 viewport = clipped(viewport, bounds(node))
             identity = adapter.row_identity(ident)
             if identity is not None:
@@ -322,7 +322,7 @@ def read_snapshot(*, application=None, adapter=DEFAULT_MESSAGE_ADAPTER, process_
     return result
 
 
-def scroll_messages(direction, *, adapter=DEFAULT_MESSAGE_ADAPTER, process_id=None, cancelled=None,
+def scroll_messages(direction, *, adapter=None, process_id=None, cancelled=None,
                     allow_inactive=False, timeout=DEFAULT_READ_TIMEOUT):
     """Move one exposed edge row using AT-SPI's native component operation."""
     if direction not in ('up', 'down'):
@@ -520,7 +520,7 @@ def read_element_at_point(x, y, *, timeout=2.4):
 class _ReadThread(QThread):
     snapshot = Signal(object)
 
-    def __init__(self, reader, direction=None, allow_inactive=False, adapter=DEFAULT_MESSAGE_ADAPTER,
+    def __init__(self, reader, direction=None, allow_inactive=False, adapter=None,
                  scan_timeout=DEFAULT_READ_TIMEOUT):
         super().__init__()
         self.reader = reader
@@ -541,38 +541,46 @@ class _ReadThread(QThread):
                 return
             if self.direction and not scroll_messages(self.direction, adapter=self.adapter,
                     cancelled=self.isInterruptionRequested, allow_inactive=self.allow_inactive):
-                name = _ADAPTERS.get(self.adapter)
+                name = self.adapter if not isinstance(self.adapter, str) else _ADAPTERS.get(self.adapter)
                 label = name.display_name if name else 'Accessibility'
                 self.snapshot.emit({'scope': '', 'messages': [], 'window': None,
                                     'status': f'{label} accessibility scrolling is unavailable', 'complete': False})
                 return
             self.snapshot.emit(self.reader(cancelled=self.isInterruptionRequested, allow_inactive=self.allow_inactive))
         except Exception:
-            name = _ADAPTERS.get(self.adapter)
+            name = self.adapter if not isinstance(self.adapter, str) else _ADAPTERS.get(self.adapter)
             label = name.display_name if name else 'Accessibility'
             self.snapshot.emit({'scope': '', 'messages': [], 'window': None,
                                 'status': f'{label} accessibility read failed; retrying', 'complete': False})
 
 
-def _isolated_snapshot(cancelled, allow_inactive, direction, adapter=DEFAULT_MESSAGE_ADAPTER,
+def _isolated_snapshot(cancelled, allow_inactive, direction, adapter=None,
                        timeout=DEFAULT_READ_TIMEOUT):
     # libatspi owns native caches; keep them off Qt worker threads and outside
     # the UI process. A failed read must never corrupt the overlay or journal.
     command = ([sys.executable] if getattr(sys, 'frozen', False)
                else [sys.executable, '-m', 'spellcursor.accessibility'])
-    command.append('--capture-worker')
-    command.extend(['--adapter', adapter])
+    resolved = _resolve_adapter(adapter)
+    if not callable(getattr(resolved, 'to_declaration', None)):
+        raise ValueError('isolated capture requires a declarative message provider')
+    declaration = DeclarativeMessageAdapter(resolved.to_declaration()).to_declaration()
+    payload = json.dumps(declaration).encode('utf-8')
+    command.extend(['--capture-worker', '--provider-spec', '--adapter', resolved.key])
     command.extend(['--timeout', str(timeout)])
     if allow_inactive:
         command.append('--allow-inactive')
     if direction:
         command.append('--scroll-'+direction)
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + timeout + 6
     try:
         while not cancelled() and time.monotonic() < deadline:
             try:
-                output, _ = process.communicate(timeout=.1)
+                try:
+                    output, _ = process.communicate(input=payload, timeout=.1)
+                finally:
+                    payload = None
                 if process.returncode != 0:
                     raise RuntimeError('Capture helper failed')
                 snapshot = json.loads(output)
@@ -638,11 +646,24 @@ def capture_worker():
             timeout = min(MAX_READ_TIMEOUT, max(0.0, float(sys.argv[index + 1])))
         except (IndexError, ValueError):
             timeout = DEFAULT_READ_TIMEOUT
-    adapter = DEFAULT_MESSAGE_ADAPTER
+    adapter = None
     if '--adapter' in sys.argv:
         index = sys.argv.index('--adapter')
         if index + 1 < len(sys.argv):
             adapter = sys.argv[index+1]
+    if '--provider-spec' in sys.argv:
+        try:
+            raw = sys.stdin.buffer.read(65537)
+            if len(raw) > 65536:
+                raise ValueError('provider declaration exceeds its limit')
+            provider = DeclarativeMessageAdapter(json.loads(raw))
+            if adapter != provider.key:
+                raise ValueError('provider identity does not match the requested source')
+            adapter = provider
+        except (TypeError, ValueError, UnicodeError):
+            print(json.dumps({'scope':'', 'messages':[], 'window':None,
+                'status':'Invalid message provider declaration', 'complete':False}), flush=True)
+            return 2
     process_id = None
     if '--pid' in sys.argv:
         index = sys.argv.index('--pid')
@@ -657,7 +678,7 @@ def capture_worker():
     direction = 'up' if '--scroll-up' in sys.argv else 'down' if '--scroll-down' in sys.argv else None
     if direction and not scroll_messages(direction, adapter=adapter, process_id=process_id,
             allow_inactive=allow_inactive, timeout=timeout):
-        resolved = _ADAPTERS.get(adapter)
+        resolved = adapter if not isinstance(adapter, str) else _ADAPTERS.get(adapter)
         label = resolved.display_name if resolved else 'Accessibility'
         snapshot = {'scope':'', 'messages':[], 'window':None,
                     'status':f'{label} accessibility scrolling is unavailable', 'complete':False}
@@ -680,7 +701,7 @@ class AccessibilityCapture(QObject):
     failed = Signal(str)
 
     def __init__(self, *, parent=None, interval_ms=750, reader=read_snapshot,
-                 adapter=DEFAULT_MESSAGE_ADAPTER, scan_timeout=DEFAULT_READ_TIMEOUT):
+                 adapter=None, scan_timeout=DEFAULT_READ_TIMEOUT):
         super().__init__(parent)
         self.allow_inactive = False
         self._reader = reader

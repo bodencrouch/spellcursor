@@ -10,19 +10,16 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import Any
 
 from .extensions import (
     BUILTIN_ACTION_IDS,
-    EXTENSION_DIRECTORY,
     SPELLCURSOR_EXTENSION_API_VERSION,
-    MANIFEST_FILENAME,
     MANIFEST_VERSION,
     MAX_MANIFEST_BYTES,
     ManifestError,
-    discover_extensions,
+    parse_manifest,
 )
 
 CAPABILITY_CONTRACT_VERSION = "1.0"
@@ -100,12 +97,11 @@ def describe_workflow(workflow: tuple[str, ...] | list[str]) -> CapabilityReport
 
 
 def validate_manifest(raw: str) -> None:
-    """Validate JSON using the unchanged native discovery/validation path.
+    """Validate JSON with the shared, filesystem-free native parser.
 
-    Only a temporary, isolated manifest is written. This never installs a
-    package, executes a workflow or imports package code. Duplicate JSON keys,
-    exact schema keys, limits and API compatibility remain native decisions.
-    Raises ManifestError for invalid metadata; filesystem failures propagate.
+    This never installs a package, executes a workflow or imports package code.
+    Duplicate JSON keys, exact schema keys, limits and API compatibility remain
+    native decisions. Raises ManifestError for invalid metadata.
     """
     if not isinstance(raw, str):
         raise ManifestError("manifest must be UTF-8 JSON text")
@@ -119,19 +115,11 @@ def validate_manifest(raw: str) -> None:
         value = json.loads(raw)
     except (ValueError, RecursionError) as error:
         raise ManifestError("manifest must be valid JSON") from error
-    # Validate before using the identifier as a temporary directory component.
+    # Preserve SDK preflight diagnostics before shared native validation.
     package_id = value.get("id") if isinstance(value, dict) else None
     if not isinstance(package_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", package_id):
         raise ManifestError("id must be a stable lowercase identifier")
-    with TemporaryDirectory(prefix="spellcursor-sdk-") as temporary:
-        directory = Path(temporary) / EXTENSION_DIRECTORY / package_id
-        directory.mkdir(parents=True)
-        (directory / MANIFEST_FILENAME).write_bytes(encoded)
-        catalog = discover_extensions(temporary)
-        if catalog.diagnostics:
-            raise ManifestError(catalog.diagnostics[0].message)
-        if len(catalog.packages) != 1:
-            raise ManifestError("manifest did not produce one valid package")
+    parse_manifest(encoded, directory=Path(package_id))
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,3 +181,4 @@ class Manifest:
 __all__ = ["Action", "Manifest", "ManifestError", "validate_manifest",
            "describe_workflow", "CapabilityReport", "OperationCapability",
            "OPERATION_CAPABILITIES", "CAPABILITY_CONTRACT_VERSION"]
+

@@ -165,6 +165,7 @@ class Manifest:
     actions: tuple[Action, ...]
     supported_apps: tuple[str, ...] = ()
     platforms: tuple[tuple[str, str], ...] = ()
+    message_provider: dict | None = None
 
     def to_json(self) -> str:
         """Return deterministic native-compatible JSON, or raise ManifestError."""
@@ -178,6 +179,8 @@ class Manifest:
             "platforms": dict(self.platforms),
             "actions": [action.to_dict() for action in self.actions],
         }
+        if self.message_provider is not None:
+            value['message_provider'] = self.message_provider
         raw = json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
         validate_manifest(raw)
         return raw

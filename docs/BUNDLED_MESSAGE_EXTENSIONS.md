@@ -1,113 +1,77 @@
-# Bundled Python message extensions
+# Message provider extensions
 
-## Implemented scope
+Discord owns its message policy in the `message_provider` declaration in
+`src/lens_extensions/bundled/extensions/lens.discord/manifest.json`. That includes
+application matching, row identifiers, conversation/message identity components,
+text/author/timestamp field identifiers, viewport roles and persisted provenance.
+Its actions live in the same package. `lens_extensions.discord.DiscordMessageAdapter`
+is a first-party authoring wrapper around this declaration.
 
-The shipped Discord accessibility policy now lives in `lens_extensions.discord`,
-not in the capture transport. Lens imports the explicitly bundled composition in
-`lens_extensions` in each process. Discord remains the default, preserving current
-startup, capture, shortcuts and saved identities. This is real production wiring,
-not a second unused parser or a proposal. It is a focused policy extraction, not a
-completed general-purpose extension platform.
+The core knows no Discord identifiers or default provider. Accessibility traversal,
+clipping, bounded reads, isolation, scrolling, selection, storage, notes and export
+are shared services operating on the provider contract. `lens.app` is the composition
+root: it discovers packages, obtains the distribution default from `lens_extensions`,
+and explicitly injects the chosen provider and catalog into the desktop controller.
+Existing Discord scope, source and identity values remain unchanged.
 
-The public `lens.message_adapters` contract is dependency-free and versioned as
-`MESSAGE_ADAPTER_API_VERSION = 1`. An adapter supplies `key`, `display_name`,
-`source_name`, `identity_name`, and three pure methods:
+## Installing another provider
 
-- `matches_application(name)` matches a host-supplied exposed application name.
-- `row_identity(accessible_id)` returns `MessageIdentity(scope, message_id)` or None.
-- `content_field(accessible_id, message_id)` returns text, author, source_time, or None.
+Place a normal v1 extension manifest under the Lens application data directory's
+`extensions/<package-id>/manifest.json`. Add the optional `message_provider` object,
+and include its key in `supported_apps`. `lens.extension_sdk.Manifest` accepts the
+same object and validates it before serialization. Existing action-only manifests
+remain valid. A provider can contribute the same shared workflows as Discord.
 
-Adapters must be deterministic and must not perform I/O. Their inputs are exposed
-accessible strings already obtained by the host. The host retains tree traversal,
-visibility, clipping, limits, process isolation, scrolling, timers, durable storage,
-notes, selection and rendering. Missing rows still never imply deletion.
+Provider declaration version 1 requires these fields:
 
-The public contract is deliberately separate from the JSON-authoring SDK and the
-experimental trusted text runtime. No existing v1 manifest or runtime capability
-is expanded. Existing `lens.accessibility.MessageIdentity`, `MessageAdapter`,
-`DiscordMessageAdapter`, and `register_adapter` imports remain compatible.
-Registration still only affects the current process; arbitrary third-party
-registrations are not magically propagated to capture helpers.
+| Field | Meaning |
+| --- | --- |
+| `version` | Integer `1` |
+| `key`, `display_name` | Unique provider key and user-facing name |
+| `source_name`, `identity_name` | Observation provenance; source begins with `key-` |
+| `application_names` | Exact, case-insensitive exposed application names |
+| `row_prefix`, `row_separator` | Fixed row-ID prefix and one punctuation separator |
+| `component_kinds` | Two to eight ID components: `digits` or ASCII `token` |
+| `conversation_component`, `message_component` | Distinct zero-based component indices |
+| `field_prefixes` | Exact `text`, `author`, `source_time` prefixes, followed by message ID |
+| `viewport_roles` | Exposed container roles used for clipping |
 
-## Trust and composition
+Conversation scopes are always `provider-key:conversation-id`. Message IDs preserve
+leading zeros. Declarations have bounded strings/lists and reject unknown fields,
+invalid mappings and duplicate provider ownership. Installed packages cannot replace
+shipped package identities, provider keys or action IDs. Platform-incompatible
+providers are excluded. This deliberately supports a bounded identifier grammar;
+an application with different accessibility semantics may require a new reviewed
+contract version rather than executable extension code.
 
-This is **trusted bundled Python**, executing with host privileges. It is not a
-sandbox, an installer, user-directory discovery, a downloaded add-on loader, or
-an extension permission grant. Only the shipped `lens_extensions` composition is
-loaded. Each helper rebuilds this composition instead of relying on parent memory.
-Default selection and Discord-specific metadata live in that package. The host
-uses their values for manifest compatibility, status messages, session sources,
-and observation fallbacks. Persisted Discord scope/source/identity strings remain
-unchanged, and the original startup/pause semantics are unchanged.
+Select **Settings → Message Source**, or launch with `--provider KEY`.
+`--list-providers` lists available sources; `--check-capture --provider KEY` runs a
+content-free capture diagnostic. The desktop remembers the selected source.
+Choosing **None** pauses recording and hides application-scoped actions. An
+unavailable saved provider stays unavailable until another source is selected.
 
-The one Discord import remaining in accessibility.py is a compatibility re-export;
-it contains no parsing policy. Packaging explicitly includes both `lens` and
-`lens_extensions`. No Discord network APIs, credentials, tokens, or JavaScript
-injection are used. No live Discord interaction was performed for this change.
+Switching sources flushes pending observations, respects the note draft's
+Save/Discard/Cancel dialog, preserves saved selections and history, retires the old
+reader and shortcuts, and rejects late callbacks from the old source. Recording
+resumes for the new source only if it was already running. Failure to prepare the
+replacement leaves the existing source active.
 
-## Feature inventory and preservation
+## Capture boundary and migration
 
-At baseline `81ba61f7d909ab00de93b1c677cd5234a95f3652`:
+Fresh capture helpers receive a canonical validated declaration over standard
+input, validate it again, and instantiate the generic interpreter. They do not
+import the bundled composition or load extension Python. No parent-process registry
+registration is needed. Native accessibility and filesystem/network privileges
+remain host-controlled; declarations grant no arbitrary executable access.
 
-- accessibility.py's DiscordMessageAdapter matched Discord case-insensitively,
-  parsed exact `chat-messages-CHANNEL-MESSAGE` identifiers, and mapped exact
-  content/username/timestamp fields. These methods moved unchanged.
-- read_snapshot, scroll_messages, capture_worker and AccessibilityCapture defaulted
-  to the Discord key. They now use the bundled default key, with the same value.
-- desktop.py selected Discord for declarative package compatibility, emitted
-  Discord status text, and supplied Discord observation/session fallbacks. These
-  now use bundled metadata, with identical rendered text and persisted values.
-- app.py's diagnostic help named Discord. It now uses bundled display metadata.
-- Core AT-SPI transport still performs bounded reads, child-detail capture,
-  visibility filtering and scroll requests. Journal/spool/notes/selection behavior
-  is intentionally unchanged. Existing observation and note identities remain valid.
+Low-level callers must pass an explicit provider to `read_snapshot`,
+`scroll_messages`, `AccessibilityCapture` and `DesktopLens`. Calling without one
+never silently reads Discord. In-process `register_adapter` remains available for
+trusted objects, but isolated capture requires `to_declaration()`. The old
+`lens.accessibility.DiscordMessageAdapter` re-export and global `DEFAULT_ADAPTER`
+are removed; import the authoring wrapper from `lens_extensions.discord` when
+explicitly composing Discord. Direct app-agnostic callers can use
+`lens.message_adapters.DeclarativeMessageAdapter` without importing any extension.
 
-## Missing host capabilities
-
-A broader migration remains blocked on these explicit interfaces:
-
-1. User-facing adapter selection and lifecycle: switching app adapters without
-   stale snapshots, preserving pause state, and resolving competing providers.
-2. A reviewed distribution/trust model for external Python: no untrusted adapter
-   sandbox, revocation, third-party discovery or installation exists here.
-3. Runtime 0.1 currently permits only `selection.read_text` and plain-text results.
-   It cannot consume bounded structured accessible snapshots or return validated
-   identities/fields. Do not smuggle JSON commands through its text result or
-   bypass consent with automatic approval callbacks.
-4. Generic default action implementation hooks: JSON packages can compose existing
-   Lens workflows, but runtime Python cannot register action implementations,
-   control selection/capture, render UI, or access notes/journal.
-5. Structured result validation and quotas are needed before accepting untrusted
-   provider output. Bundled adapters currently share the host's trust boundary.
-6. Platform transport remains host-owned. Adding an app policy does not establish
-   another OS's accessibility, coordinate, input, or packaging support.
-
-## Verification
-
-Run from the checkout:
-
-```
-PYTHONPATH=src python -m unittest discover -s tests -p test_bundled_message_adapters.py -v
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_extension_*.py' -v
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest
-```
-
-Cloud checks: all 9 adapter tests pass with QtPy/PySide6 supplied through the
-shared test dependency directory. This includes the actual host registry,
-synthetic accessibility snapshot, and actual capture-worker entry/IPC in a fresh
-process with only its native tree input replaced by a synthetic fixture. No live
-AT-SPI bus or Discord instance is opened. Without optional Qt dependencies,
-6 checks pass and 3 host checks skip cleanly. The availability guard imports
-qtpy.QtCore and has regression coverage for QtPy without a usable binding and
-missing shared libraries.
-
-All 39 existing SDK/runtime checks passed. `compileall` passed. Setuptools package
-discovery includes both packages, and the moved Discord adapter class is
-AST-identical to the baseline. The headless bootstrap test runs a fresh isolated
-interpreter without site packages and proves the helper can recreate the same
-policy without parent registration.
-
-Full project Qt/desktop regression tests, AppImage packaging, and live GUI
-acceptance were not run here. Therefore code is wired and focused host/helper
-acceptance passes, but full behavioral acceptance remains pending. No publication,
-installation or activation occurred.
+This adds neither Discord network access nor new claims about real client or OS
+compatibility. Providers consume only exposed desktop accessibility data.

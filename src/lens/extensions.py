@@ -94,6 +94,7 @@ class ExtensionPackage:
     platforms: tuple[tuple[str, str], ...]
     actions: tuple[ExtensionAction, ...]
     directory: Path
+    message_provider: object | None = None
 
     def platform_status(self, platform: str) -> str:
         """Return the declared status, defaulting undeclared platforms to unknown."""
@@ -108,7 +109,7 @@ class ExtensionPackage:
     def is_available(self, *, app_id: str | None, platform: str) -> bool:
         """Whether a valid package should contribute actions in this context."""
         return (self.platform_status(platform) != "incompatible"
-                and self.app_status(app_id) != "incompatible")
+                and (not self.supported_apps or app_id in self.supported_apps))
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +243,8 @@ def _parse_manifest(directory: Path) -> ExtensionPackage:
     manifest = _read_json(directory / MANIFEST_FILENAME)
     expected = {"manifest_version", "id", "name", "version", "api_version",
                 "supported_apps", "platforms", "actions"}
-    _require_exact_keys(manifest, expected, "manifest")
+    if not expected <= manifest.keys() or manifest.keys() - expected - {"message_provider"}:
+        _require_exact_keys(manifest, expected, "manifest")
 
     manifest_version = manifest["manifest_version"]
     if type(manifest_version) is not int or manifest_version != MANIFEST_VERSION:
@@ -331,6 +333,16 @@ def _parse_manifest(directory: Path) -> ExtensionPackage:
             default_shortcut=shortcut.strip() if shortcut is not None else None,
         ))
 
+    provider = None
+    if 'message_provider' in manifest:
+        from .message_adapters import DeclarativeMessageAdapter
+        try:
+            provider = DeclarativeMessageAdapter(manifest['message_provider'])
+        except (TypeError, ValueError) as error:
+            raise ManifestError(str(error)) from error
+        if provider.key not in apps:
+            raise ManifestError('message provider key must be declared in supported_apps')
+
     return ExtensionPackage(
         id=extension_id,
         name=name,
@@ -341,6 +353,7 @@ def _parse_manifest(directory: Path) -> ExtensionPackage:
         platforms=tuple(normalized_platforms),
         actions=tuple(parsed_actions),
         directory=directory,
+        message_provider=provider,
     )
 
 

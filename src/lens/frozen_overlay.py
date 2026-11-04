@@ -5,9 +5,10 @@ The review window owns the frozen pixels; overlay gestures select those pixels.
 """
 import math
 import sys
+from pathlib import Path
 from qtpy.QtCore import Qt, QPoint, QRect, QRectF, QTimer, Signal
-from qtpy.QtGui import QImage, QPainter, QColor
-from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox
+from qtpy.QtGui import QImage, QImageReader, QPainter, QColor
+from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox, QFileDialog
 from lens.model import PixelRect
 from lens.screen_capture import CaptureSession, PortalScreenshotOperation, X11ScreenshotOperation, x11_capability, CaptureCapability
 from lens.selected_text_action import SelectedTextAction
@@ -108,6 +109,11 @@ class FrozenImageTarget(QWidget):
         super().resizeEvent(event)
         # Some Qt platforms deliver native fullscreen sizing after a zero-delay
         # callback. Re-place against the final viewport, not the previous size.
+        self.view_mode_changed.emit()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        # The window manager can place a newly shown target after its resize.
         self.view_mode_changed.emit()
 
     def source_bounds(self, local_region):
@@ -273,6 +279,8 @@ class FloatingPortalLens(QWidget):
         self._retiring = False
         self.target = self.lens = None
         self.live_window = None
+        self._opening_image = False
+        self._local_image_serial = 0
         if backend not in ('portal', 'x11', 'choose', 'live-x11'):
             raise ValueError('Choose portal, x11, live-x11 or choose explicitly')
         self.backend = backend
@@ -309,6 +317,9 @@ class FloatingPortalLens(QWidget):
         self.capture_button.clicked.connect(self.request_capture)
         self.capture_button.setEnabled(self.session.capability.implemented)
         layout.addWidget(self.capture_button)
+        self.open_image_button = QPushButton('Open image… (no screen capture)')
+        self.open_image_button.clicked.connect(self.open_image)
+        layout.addWidget(self.open_image_button)
         self.cancel_button = QPushButton("Cancel screenshot request")
         self.cancel_button.clicked.connect(lambda: self.session.cancel())
         self.cancel_button.setEnabled(False)
@@ -330,6 +341,54 @@ class FloatingPortalLens(QWidget):
         if self.backend == 'portal':
             return PortalScreenshotOperation(result, parent=self)
         raise RuntimeError('This mode cannot start a snapshot operation; use its explicit UI controls.')
+
+    def open_image(self):
+        if self._closed or self._opening_image or self.session.state == 'pending':
+            return
+        # Do not leave an ongoing live source running behind the file picker.
+        self.retire_live()
+        self._opening_image = True
+        self.open_image_button.setEnabled(False)
+        try:
+            path, _ = QFileDialog.getOpenFileName(
+                self, 'Open an image for local Lens review', '',
+                'Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)')
+            if not path or self._closed or self.session.state == 'pending':
+                return
+            try:
+                if not Path(path).is_file():
+                    raise ValueError('Choose a regular image file.')
+                if Path(path).stat().st_size > 64 * 1024 * 1024:
+                    raise ValueError('Choose an image file no larger than 64 MiB.')
+                reader = QImageReader(path)
+                if bytes(reader.format()).lower() not in (b'png', b'jpeg', b'bmp', b'webp', b'tiff'):
+                    raise ValueError('Choose a supported PNG, JPEG, BMP, WebP or TIFF image.')
+                size = reader.size()
+                if (not size.isValid() or size.isEmpty() or
+                        max(size.width(), size.height()) > 16384 or
+                        size.width() * size.height() > 32_000_000):
+                    raise ValueError('Image dimensions must be at most 16,384 per side and 32 megapixels.')
+                reader.setAutoTransform(True)
+                image = reader.read()
+                if image.isNull():
+                    raise ValueError('The image could not be decoded. Choose another file.')
+                if max(image.width(), image.height()) > 16384 or image.width() * image.height() > 32_000_000:
+                    raise ValueError('Decoded image exceeds the supported dimensions.')
+            except OSError:
+                self.status.setText('The image file could not be opened. The current review is unchanged.')
+                return
+            except ValueError as error:
+                self.status.setText(str(error) + ' The current review is unchanged.')
+                return
+            # Retire the previous capture only after a valid replacement exists.
+            self.session.cancel()
+            self._local_image_serial += 1
+            if self.show_review(image, self._local_image_serial, backend='local-image'):
+                self.status.setText('Local image ready. No screen capture or upload. Read performs local OCR.')
+        finally:
+            self._opening_image = False
+            if not self._closed:
+                self.open_image_button.setEnabled(self.session.state != 'pending')
 
     def choose_backend(self, index):
         backend = self.backend_choice.itemData(index)
@@ -407,29 +466,30 @@ class FloatingPortalLens(QWidget):
             self.show()
         pending = state == "pending"
         self.capture_button.setEnabled(not pending and self.session.capability.implemented)
+        self.open_image_button.setEnabled(not pending and not self._opening_image)
         self.cancel_button.setEnabled(pending)
         self.backend_choice.setEnabled(not pending)
         self.status.setText(self.session.message)
         if state != "ready":
             return
+        frame = self.session.frame
+        self.show_review(frame.image, frame.request_id, backend=self.backend)
+
+    def show_review(self, image, request_id, *, backend):
         try:
-            frame = self.session.frame
-            target = self.target = FrozenImageTarget(frame.image)
+            target = self.target = FrozenImageTarget(image)
             target.closing.connect(self.review_closed)
             target.show()
-            lens = self.lens = FrozenLens(target, frame.request_id, backend=self.backend)
+            lens = self.lens = FrozenLens(target, request_id, backend=backend)
             lens.closing.connect(self.review_closed)
-            rect = target.image_rect().intersected(target.viewport_rect())
-            width = min(650, max(150, int(rect.width())))
-            height = min(235, max(125, int(rect.height()) + 83))
-            lens.resize(width, height)
-            lens.move(target.mapToGlobal(QPoint(math.ceil(rect.x()) - 7, math.ceil(rect.y()) - 48)))
-            lens.show()
+            lens.place_in_view()
             self.status.setText("Frozen image ready. Drag Lens over its review window; Read performs local OCR.")
+            return True
         except (RuntimeError, ValueError) as error:
             self.retire_review()
             self.session.cancel()
             self.status.setText("Frozen review unavailable: " + str(error))
+            return False
 
     def closeEvent(self, event):
         if self._closed:

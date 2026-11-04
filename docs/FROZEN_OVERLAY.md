@@ -4,10 +4,9 @@ The full-screen review addition received source review, quick inline syntax
 and image-fit checks, and a direct offscreen PyQt5 run with a synthetic image.
 The Qt run exposed and fixed delayed fullscreen sizing before verifying
 selection mapping, Escape return, close with a pending callback, and local
-Tesseract recognition of "Lens ready". Native compositor stacking and real
-desktop transitions remain unverified: the offscreen plugin cannot raise
-windows. Screen-grab calls were forbidden; no new test file or routine suite
-was created or run.
+Tesseract recognition of "Lens ready". A later authorized Linux cloud-desktop check verified native fullscreen,
+OCR, Escape restoration, live changing pixels, and Stop / clear. No new test
+file or routine suite was created or run.
 
 This bundled accessibility tool connects the reviewed floating Lens UI and
 its drag/corner-resize gestures to the explicit Screenshot portal seam. It is
@@ -125,3 +124,17 @@ Offscreen gesture and scaling tests cannot establish those behaviors. Neither
 user-computer access, installations, external publication nor account access
 was used.
 
+
+## Local image review (2026-11-04)
+
+The accessibility control opens a local PNG, JPEG, BMP, WebP, or TIFF through
+an explicit file picker, without requesting a screenshot. Live capture stops
+before the picker. Cancel or an invalid image preserves the current review.
+Input is limited to regular files up to 64 MiB, 16,384 pixels per side, and
+32 megapixels. OCR runs only when Read is selected.
+
+A direct cloud-desktop check opened an image through the real picker and
+verified initial Lens placement after window-manager positioning. Review now
+follows target move events as well as resize events. Inline checks also verified
+cancel/error preservation and shutdown. These are narrow manual checks, not
+cross-platform certification.

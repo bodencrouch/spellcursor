@@ -1213,6 +1213,17 @@ class DesktopSpellcursor(WrapCanvas):
             self.tray.setContextMenu(self.build_menu())
         self.status('Action layout and Spellcursor shortcuts saved.')
 
+    def input_permission_check(self):
+        from .input_permission import InputPermissionDialog
+        dialog = getattr(self, '_input_permission_dialog', None)
+        if dialog is None:
+            dialog = InputPermissionDialog(self)
+            self._input_permission_dialog = dialog
+            dialog.destroyed.connect(lambda: setattr(self, '_input_permission_dialog', None))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def input_readiness(self):
         from .input_status import InputStatusDialog
         dialog = getattr(self, '_input_status_dialog', None)
@@ -1266,6 +1277,7 @@ class DesktopSpellcursor(WrapCanvas):
                     lambda _checked=False, target=action: self._run_extension_action(target))
         menu.addSeparator()
         menu.addAction('Desktop input readiness…', self.input_readiness)
+        menu.addAction('Check keyboard permission…', self.input_permission_check)
         menu.addAction('Actions and shortcuts…', self.action_preferences)
         return menu
 
@@ -1370,6 +1382,13 @@ class DesktopSpellcursor(WrapCanvas):
             event.accept()
 
     def closeEvent(self, event):
+        input_dialog = getattr(self, '_input_permission_dialog', None)
+        if input_dialog is not None:
+            busy = input_dialog.busy()
+            input_dialog.close()
+            if busy:
+                event.ignore()
+                return
         if self.accessibility_window is not None:
             self.accessibility_window.close()
         if self.snapshot_window is not None and not self.snapshot_window.close():

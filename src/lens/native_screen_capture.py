@@ -129,7 +129,8 @@ class NativeScreenScreenshotOperation:
     """Single-use operation implementing the existing ``Result`` callback contract.
 
     Outside native Wayland, ``screen`` must be the exact QScreen selected by the
-    user. A removed, replaced, moved, resized or rescaled screen fails closed.
+    user. A removed, replaced, moved, resized or rescaled screen fails closed,
+    including changes to logical or physical DPI on either axis.
     Native Linux is currently disabled: the public Qt API cannot prove the actual
     backend, and its pending Wayland chooser cannot be reliably closed. No QScreen
     is ever set for a Wayland portal source.
@@ -287,15 +288,19 @@ class NativeScreenScreenshotOperation:
             raise RuntimeError("The X11 screen layout changed; native capture requires exactly one screen.")
         geometry = screen.geometry()
         dpr = float(screen.devicePixelRatio())
-        if geometry.isEmpty() or not math.isfinite(dpr) or dpr <= 0:
-            raise RuntimeError("The selected screen has invalid geometry or scale.")
-        return (geometry.x(), geometry.y(), geometry.width(), geometry.height(), dpr)
+        dpi = (float(screen.logicalDotsPerInchX()), float(screen.logicalDotsPerInchY()),
+               float(screen.physicalDotsPerInchX()), float(screen.physicalDotsPerInchY()))
+        if (geometry.isEmpty()
+                or any(not math.isfinite(value) or value <= 0 for value in (dpr, *dpi))):
+            raise RuntimeError("The selected screen has invalid geometry, scale or DPI.")
+        # Keep both axes: a change can leave Qt's average DPI unchanged.
+        return (geometry.x(), geometry.y(), geometry.width(), geometry.height(), dpr, *dpi)
 
     def _validate_screen(self) -> None:
         if self._portal:
             return  # Never infer portal source identity or desktop coordinates.
         if self._current_screen_signature() != self._screen_signature:
-            raise RuntimeError("The selected screen's geometry or scale changed; choose the screen again.")
+            raise RuntimeError("The selected screen's geometry, scale or DPI changed; choose the screen again.")
         if self._capture is not None and self._capture.screen() is not self._screen:
             raise RuntimeError("The native capture source changed; no replacement screen will be captured.")
 

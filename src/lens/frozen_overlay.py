@@ -540,6 +540,7 @@ class FloatingPortalLens(QWidget):
         self.show_review(frame.image, frame.request_id, backend=self.backend)
 
     def show_review(self, image, request_id, *, backend):
+        self.retire_review()
         try:
             target = self.target = FrozenImageTarget(image)
             target.closing.connect(self.review_closed)
@@ -553,7 +554,7 @@ class FloatingPortalLens(QWidget):
             lens.place_in_view()
             self.status.setText("Frozen image ready. Drag Lens over its review window; Read performs local OCR.")
             return True
-        except (RuntimeError, ValueError) as error:
+        except (ImportError, AttributeError, RuntimeError, ValueError) as error:
             self.retire_review()
             self.session.cancel()
             self.status.setText("Frozen review unavailable: " + str(error))

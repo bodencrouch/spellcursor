@@ -21,7 +21,9 @@ The selected-text extension retains its separate source/code/text consent.
 
 On native Wayland, the frozen selection is a child of the image review window,
 so its outline and crop use one shared local coordinate system rather than
-unsupported top-level window positioning.
+unsupported top-level window positioning. Its 2× zoom is limited to 16 megapixels
+and 16,384 pixels per side; larger selections remain available for review/OCR
+but require a smaller region for magnification.
 
 The frame has image-local coordinates only. No source-window identity, global
 position, DPI mapping or over-source placement is inferred from a Wayland stream.

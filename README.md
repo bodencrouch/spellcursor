@@ -123,3 +123,10 @@ The existing one-shot Screenshot portal keeps cancelled requests alive only for
 bounded cleanup, rejects late results and limits decoded image size. Portal
 interaction and returned scope depend on the desktop backend; an interactive
 request is not a guaranteed picker. See [portal behavior and limits](docs/SCREENSHOT_PORTAL.md).
+
+## Discord action package
+
+Discord message notes, selected-message copy and JSON export are also exposed by
+the shipped `lens.discord` declarative package, authored with the public SDK.
+The package calls existing host operations and receives no message/note/export
+data or Python execution grant. See [the extension boundary](docs/DISCORD_EXTENSION.md).

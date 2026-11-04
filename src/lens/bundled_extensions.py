@@ -46,8 +46,9 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None):
     shipped = discover_extensions(Path(lens_extensions.__file__).parent / 'bundled',
                                   app_id=app_id, platform=platform)
     installed = discover_extensions(user_data_dir, app_id=app_id, platform=platform)
-    reserved = {'lens.accessibility'} | {package.id for package in shipped.packages}
-    action_ids = set(BUILTIN_ACTION_IDS) | {'lens.accessibility.open-tools'}
+    reserved = {'lens.accessibility', 'lens.discord'} | {package.id for package in shipped.packages}
+    action_ids = set(BUILTIN_ACTION_IDS) | {'lens.accessibility.open-tools',
+        'lens.discord.message-notes', 'lens.discord.copy-selected', 'lens.discord.export-selected'}
     action_ids.update(action.id for package in shipped.packages for action in package.actions)
     diagnostics = list(shipped.diagnostics + installed.diagnostics)
     packages = list(shipped.packages)

@@ -5,7 +5,8 @@ All D-Bus work runs on a private loop; only one caller may use the public API.
 """
 import asyncio
 import math
-from threading import Lock, Thread
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from threading import Event, Lock, Thread
 from uuid import uuid4
 
 from .linux_portal_input import PortalUnavailable
@@ -49,27 +50,60 @@ class DBusPortalTransport:
         self._core = None
         self._lock = Lock()
         self._ended = False
+        self._cancelled = Event()
+
+    def request_cancel(self):
+        """Request permanent cancellation without waiting or touching the bus.
+
+        Safe from another thread, including before the first request. The
+        serialized caller performs teardown; this signal does not confirm
+        that cleanup has finished or that a remote dialog has disappeared.
+        An idle owner must still call disconnect() in its finally block.
+        """
+        self._cancelled.set()
 
     def _run(self, operation, *args):
         if not self._lock.acquire(blocking=False):
             raise PortalUnavailable('Concurrent transport use is forbidden')
         try:
-            if self._ended:
+            if self._ended or self._cancelled.is_set():
+                self._disconnect_locked()
                 raise PortalUnavailable('Transport is permanently disconnected')
             if self._loop is None:
                 deps = _dependencies()
                 self._loop = asyncio.new_event_loop()
-                self._core = _Core(self._timeout, self._factory, deps)
+                self._core = _Core(self._timeout, self._factory, deps, self._cancelled)
                 self._thread = Thread(target=self._loop.run_forever, daemon=True, name='lens-portal')
                 self._thread.start()
-            future = asyncio.run_coroutine_threadsafe(getattr(self._core, operation)(*args), self._loop)
+            future = asyncio.run_coroutine_threadsafe(self._core.execute(operation, args), self._loop)
             try:
-                return future.result()
-            except BaseException:
+                cancellation_sent = False
+                while True:
+                    if self._cancelled.is_set() and not cancellation_sent:
+                        self._loop.call_soon_threadsafe(self._core.cancel_pending)
+                        cancellation_sent = True
+                    try:
+                        result = future.result(timeout=0.05)
+                        break
+                    except FutureTimeoutError:
+                        # A completed operation may itself have timed out.
+                        if future.done():
+                            result = future.result()
+                            break
+                if self._cancelled.is_set():
+                    raise PortalUnavailable('Transport cancellation requested')
+                return result
+            except BaseException as error:
                 # Cancellation/KeyboardInterrupt must not leave an unobserved request.
                 future.cancel()
                 cleanup = asyncio.run_coroutine_threadsafe(self._core.shutdown(), self._loop)
-                cleanup.result(timeout=self._timeout + 1)
+                try:
+                    cleanup.result(timeout=self._timeout + 1)
+                finally:
+                    if self._cancelled.is_set():
+                        self._disconnect_locked()
+                if self._cancelled.is_set():
+                    raise PortalUnavailable('Transport cancellation requested') from error
                 raise
         finally:
             self._lock.release()
@@ -93,27 +127,33 @@ class DBusPortalTransport:
         if not self._lock.acquire(blocking=False):
             raise PortalUnavailable('Concurrent transport use is forbidden')
         try:
-            if self._ended:
-                return
-            try:
-                if self._core is not None:
-                    future = asyncio.run_coroutine_threadsafe(self._core.shutdown(), self._loop)
-                    future.result(timeout=self._timeout + 1)
-            finally:
-                self._ended = True
-                if self._loop is not None:
-                    self._loop.call_soon_threadsafe(self._loop.stop)
-                    self._thread.join(timeout=self._timeout + 1)
-                    if self._thread.is_alive():
-                        raise PortalUnavailable('Transport worker failed to stop')
-                    self._loop.close()
+            self._disconnect_locked()
         finally:
             self._lock.release()
 
+    def _disconnect_locked(self):
+        # Only the serialized owner may tear down or stop the private loop.
+        if self._ended:
+            return
+        try:
+            if self._core is not None:
+                future = asyncio.run_coroutine_threadsafe(self._core.shutdown(), self._loop)
+                future.result(timeout=self._timeout + 1)
+        finally:
+            self._ended = True
+            if self._loop is not None:
+                self._loop.call_soon_threadsafe(self._loop.stop)
+                self._thread.join(timeout=self._timeout + 1)
+                if self._thread.is_alive():
+                    raise PortalUnavailable('Transport worker failed to stop')
+                self._loop.close()
+
 
 class _Core:
-    def __init__(self, timeout, factory, deps):
+    def __init__(self, timeout, factory, deps, cancelled=None):
         self.timeout = timeout
+        self.cancelled = cancelled or Event()
+        self.operation_task = None
         self.Message, self.MessageType, self.Variant, self.Bus = deps
         self.factory = factory
         self.bus = None
@@ -127,6 +167,21 @@ class _Core:
         self.disconnect_task = None
         self.grants = {}
         self.requested = {}
+
+    async def execute(self, operation, args):
+        self.operation_task = asyncio.current_task()
+        try:
+            if self.cancelled.is_set():
+                raise PortalUnavailable('Transport cancellation requested')
+            return await getattr(self, operation)(*args)
+        finally:
+            self.operation_task = None
+
+    def cancel_pending(self):
+        # Called only on the private loop. Do not cancel the concurrent future:
+        # its completion must mean the operation's finally blocks have run.
+        if self.operation_task is not None and not self.operation_task.done():
+            self.operation_task.cancel()
 
     def unwrap(self, value):
         if isinstance(value, self.Variant):
@@ -275,7 +330,7 @@ class _Core:
                 self.grants[args[0]] = (devices & self.requested.get(args[0], 0), nodes)
             return result
         except BaseException:
-            if path and self.bus is not None and not self.dead:
+            if path and self.bus is not None and not self.dead and not self.cancelled.is_set():
                 try:
                     await self.call(self.owner, path, PREFIX + 'Request', 'Close')
                 except Exception:

@@ -24,3 +24,23 @@ activation have no implicit portal fallback. This panel intentionally provides
 no input buttons and requests no lasting access.
 
 The status check uses the official [RemoteDesktop property contract](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html#org-freedesktop-portal-remotedesktop-availabledevicetypes).
+
+## Temporary keyboard permission check
+
+The separate **Check keyboard permission…** menu item opens an inert panel.
+After an explicit default-No confirmation, a serialized worker requests only
+keyboard control through RemoteDesktop and immediately closes the session. It
+never calls a Notify input method, requests screen sharing/pointer control, or
+stores a restore token. Approval of this check is not approval of future input.
+
+Cancel and Escape signal one-way cancellation; they do not call disconnect from
+the UI thread. The panel and workspace cannot close normally while that worker
+is still cleaning up. Once the worker stops, the panel shows the result and can
+be closed. An externally forced process exit cannot guarantee remote dialog
+dismissal. Failures and uncertain cleanup are reported, not silently retried.
+Each panel allows one attempt; close it and explicitly reopen for another.
+
+The cross-thread cancellation signal permanently disables the transport. Only
+its serialized owner performs bus cleanup and final disconnect. No actual
+permission/session or input operation has been verified on KDE/Wayland, and no
+keyboard events were sent during implementation checks.

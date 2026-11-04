@@ -23,6 +23,10 @@ jobs:
           git -C "$RUNNER_TEMP/portal-wlr-source" checkout --detach v0.7.1
           sed -i 's/^#define SC_MANAGER_VERSION 3$/#define SC_MANAGER_VERSION 2/' "$RUNNER_TEMP/portal-wlr-source/include/wlr_screencast.h"
           grep -qx '#define SC_MANAGER_VERSION 2' "$RUNNER_TEMP/portal-wlr-source/include/wlr_screencast.h"
+          # 0.7.1 incorrectly compares the portal protocol version (4) when
+          # deciding whether screencopy requires DMA-BUF. Use the negotiated cap.
+          sed -i 's/cast->ctx->state->screencast_version >= 3/SC_MANAGER_VERSION >= 3/' "$RUNNER_TEMP/portal-wlr-source/src/screencast/screencast.c"
+          grep -q 'SC_MANAGER_VERSION >= 3' "$RUNNER_TEMP/portal-wlr-source/src/screencast/screencast.c"
           meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
           ninja -C "$RUNNER_TEMP/portal-wlr-build"
           python3 -m venv .venv
@@ -67,7 +71,7 @@ jobs:
           session = pipeline = remote_fd = None
           result = {"pipeline": "real Sway ScreenCast / PipeWire fixture",
                     "spellcursor_screenshot_capture": False, "kde_verified": False,
-                    "fixture_backend": "upstream 0.7.1 with screencopy v2 negotiation cap",
+                    "fixture_backend": "0.7.1 fixture: screencopy v2 cap and protocol-version check correction",
                     "content": "disposable synthetic scene only"}
           try:
               session = request(portal.CreateSession, opts(handle_token="create",

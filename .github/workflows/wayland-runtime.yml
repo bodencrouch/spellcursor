@@ -36,6 +36,7 @@ jobs:
           assert app.platformName() == "wayland", app.platformName()
           assert app.screens(), "No virtual Wayland output"
           dialog = InputStatusDialog()
+          dialog.resize(640, 400)
           dialog.show()
           dialog.refresh()
           deadline = time.monotonic() + 15
@@ -54,13 +55,17 @@ jobs:
           message.setArguments(["org.freedesktop.portal.Screenshot", "version"])
           reply = bus.call(message)
           assert reply.type() != QDBusMessage.ErrorMessage, reply.errorMessage()
-          screenshot_version = str(reply.arguments())
+          values = reply.arguments()
+          assert len(values) == 1
+          screenshot_version = values[0].variant()
+          assert type(screenshot_version) is int and screenshot_version >= 1
+          screenshot_version = str(screenshot_version)
           capability = platform_capability()
           operation = PortalScreenshotOperation(lambda *_: None)
           assert operation._capture is None, "Construction must be inert"
           Path("runtime-evidence/screenshot-boundary.txt").write_text(
-              "Real Screenshot portal version: " + screenshot_version + "\\n" +
-              repr(capability) + "\\nLens adapter construction is inert. No screenshot requested.")
+              "Real Screenshot portal version: " + screenshot_version + "\n" +
+              repr(capability) + "\nLens adapter construction is inert. No screenshot requested.")
           transport = DBusPortalTransport(timeout=10)
           result = {"qt_platform": app.platformName(), "screen_count": len(app.screens()),
                     "readiness": status, "consent_granted": False, "pixels_captured": False,

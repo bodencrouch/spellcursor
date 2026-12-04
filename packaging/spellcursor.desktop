@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Spellcursor
-Comment=Select, recognize, and copy visible screen content
+Comment=Floating desktop cursor overlay utility
 Exec=spellcursor
 Icon=spellcursor
 Categories=Utility;Accessibility;

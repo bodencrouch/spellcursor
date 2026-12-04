@@ -42,7 +42,7 @@ def test_missing_tesseract_has_useful_error(monkeypatch) -> None:
 
 
 def test_real_tesseract_round_trip_and_private_temp_cleanup() -> None:
-    image = QImage(700, 180, QImage.Format_RGB32)
+    image = QImage(1100, 180, QImage.Format_RGB32)
     image.fill(QColor("white"))
     painter = QPainter(image)
     painter.setPen(QColor("black"))
@@ -55,7 +55,7 @@ def test_real_tesseract_round_trip_and_private_temp_cleanup() -> None:
     errors = []
     service.recognized.connect(lambda generation, rows: results.append((generation, rows)))
     service.failed.connect(lambda generation, message: errors.append((generation, message)))
-    service.recognize(image, "known", PixelRect(11, 13, 700, 180), 4)
+    service.recognize(image, "known", PixelRect(11, 13, 1100, 180), 4)
     temp_path = next(iter(service._jobs.values()))[0].name
     wait_until(lambda: results or errors)
     assert not errors

@@ -3,6 +3,32 @@ from types import SimpleNamespace
 from spellcursor.accessibility import read_snapshot
 
 
+def test_pointer_request_rejects_superseded_and_cancelled_results():
+    from qtpy.QtCore import QCoreApplication
+    from spellcursor.accessibility import AccessibilityCapture
+    app = QCoreApplication.instance() or QCoreApplication([])
+    capture = AccessibilityCapture()
+    received = []
+    capture.element_ready.connect(received.append)
+    try:
+        capture.request_element((10, 20))
+        old_generation = capture._probe_generation
+        capture.request_element((30, 40))
+        generation = capture._probe_generation
+        # Both successful and empty reads for the old point are stale.
+        capture._probe_received((10, 20), old_generation, {'name': 'Old'})
+        capture._probe_received((10, 20), old_generation, None)
+        assert received == []
+        capture._probe_received((30, 40), generation,
+                                {'name': 'Current', 'point': (999, 999)})
+        assert received == [{'name': 'Current', 'point': (30, 40)}]
+        capture.cancel_element_probe()
+        capture._probe_received((30, 40), generation, None)
+        assert len(received) == 1
+    finally:
+        capture.stop()
+
+
 class Node:
     def __init__(self, ident='', children=(), text='', bounds=(0, 0, 100, 100), name='', role='section'):
         self.ident, self.children, self.text = ident, list(children), text

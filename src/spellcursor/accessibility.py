@@ -786,6 +786,9 @@ class AccessibilityCapture(QObject):
             self._poll()
 
     def request_element(self, point):
+        # Each pointer request supersedes an in-flight read, including an empty
+        # result that would otherwise clear feedback for the newer point.
+        self._probe_generation += 1
         self._probe_point = (int(point.x()), int(point.y())) if hasattr(point, 'x') else (int(point[0]), int(point[1]))
         if self._probe_thread is None:
             self._probe_timer.start()
@@ -814,7 +817,7 @@ class AccessibilityCapture(QObject):
 
     def _probe_received(self, point, generation, result):
         if generation == self._probe_generation:
-            self.element_ready.emit({'point': point, **result} if result else None)
+            self.element_ready.emit({**result, 'point': point} if result else None)
 
     def _probe_finished(self, thread):
         _RUNNING.discard(thread)

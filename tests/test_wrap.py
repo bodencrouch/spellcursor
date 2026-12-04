@@ -147,6 +147,36 @@ def test_free_drop_and_interrupted_drag_restore_expected_state():
     w.close()
 
 
+def test_lost_grab_preserves_normal_release_and_cancels_stolen_grab(monkeypatch):
+    from qtpy.QtCore import QEvent
+    from qtpy.QtWidgets import QWidget
+    w, _, targets = canvas()
+    w.set_selected(['1', '4'])
+    destination = w.screen_rect(targets[2]['bounds']).center().toPoint()
+    QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
+    QTest.mouseMove(w, destination)
+    APP.sendEvent(w, QEvent(QEvent.UngrabMouse))
+    assert w._drag is not None
+    QTest.mouseRelease(w, Qt.LeftButton, pos=destination)
+    assert not w._lost_grab_timer.isActive() and w._lost_grab_drag is None
+    APP.processEvents()
+    assert w.selected_ids == ('2',)
+
+    QTest.mousePress(w, Qt.LeftButton, pos=w.handle_rect().center().toPoint())
+    QTest.mouseMove(w, w.screen_rect(targets[0]['bounds']).center().toPoint())
+    foreign = QWidget()
+    with monkeypatch.context() as patch:
+        patch.setattr(QApplication, 'mouseButtons', lambda: Qt.LeftButton)
+        patch.setattr(QWidget, 'mouseGrabber', lambda: foreign)
+        APP.sendEvent(w, QEvent(QEvent.UngrabMouse))
+        APP.processEvents()
+        assert w._drag is None
+    assert w.selected_ids == ('2',) and w._preview.isEmpty()
+    QTest.mouseRelease(w, Qt.LeftButton, pos=destination)
+    foreign.close()
+    w.close()
+
+
 def test_border_press_morph_origin_and_active_run():
     w, _, _ = canvas()
     w.set_selected(['1', '3'])

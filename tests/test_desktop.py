@@ -63,7 +63,7 @@ def test_live_backup_selection_and_unload(tmp_path):
     surface.close()
     journal.close()
 
-def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
+def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path, monkeypatch):
     journal = Journal(tmp_path / 'geometry.sqlite3')
     surface = DesktopSpellcursor(journal=journal, source=Source())
     surface.start_capture()
@@ -83,8 +83,13 @@ def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
     edge = surface.handles[1]
     QTest.mousePress(edge, Qt.LeftButton)
     assert surface._drag
-    APP.sendEvent(edge, QEvent(QEvent.UngrabMouse))
-    assert surface._drag is None
+    with monkeypatch.context() as patch:
+        patch.setattr(QApplication, 'mouseButtons', lambda: Qt.NoButton)
+        APP.sendEvent(edge, QEvent(QEvent.UngrabMouse))
+        assert surface._drag is not None  # A normal release gets one event turn.
+        APP.processEvents()
+        assert surface._drag is None
+    QTest.mouseRelease(edge, Qt.LeftButton)
     assert surface.selected_ids == ('1','2')
     surface.magnify.setChecked(True)
     assert surface.magnified_text.toPlainText() == 'First\n\nSecond'

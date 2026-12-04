@@ -23,6 +23,9 @@ class WrapCanvas(QWidget):
         self._typed = ''
         self._typed_at = 0
         self._drag = None
+        self._lost_grab_drag = None
+        self._lost_grab_timer = QTimer(self, singleShot=True)
+        self._lost_grab_timer.timeout.connect(self._finish_lost_grab)
         self._preview = QRectF()
         self._hover = -1
         self._committed_rect = QRectF()
@@ -277,6 +280,7 @@ class WrapCanvas(QWidget):
             self.handle_position = QPointF(self._drag['rest'])
             self.set_selected(self._drag['before'])
         self._drag = None
+        self._clear_lost_grab()
         self.animation.stop()
         self.feedback.stop()
         self._feedback = 1.0
@@ -296,19 +300,35 @@ class WrapCanvas(QWidget):
             # Qt can report the release before delivering mouseReleaseEvent.
             # Defer cancellation one event turn so a normal release can commit.
             drag = self._drag
-            QTimer.singleShot(0, lambda drag=drag: self._cancel_lost_grab(drag))
+            self._defer_lost_grab(drag)
         elif (event.type() == QEvent.WindowDeactivate and not cross_app_drag
               and self._drag and not QApplication.mouseButtons() & Qt.LeftButton):
             self._cancel()
         return super().event(event)
 
+    def _defer_lost_grab(self, drag):
+        self._lost_grab_drag = drag
+        self._lost_grab_timer.start(0)
+
+    def _clear_lost_grab(self):
+        self._lost_grab_timer.stop()
+        self._lost_grab_drag = None
+
+    def _finish_lost_grab(self):
+        drag, self._lost_grab_drag = self._lost_grab_drag, None
+        self._cancel_lost_grab(drag)
+
     def _cancel_lost_grab(self, drag):
-        if self._drag is drag and not QApplication.mouseButtons() & Qt.LeftButton:
+        grabber = QWidget.mouseGrabber()
+        owns_grab = grabber is self or (grabber is not None and self.isAncestorOf(grabber))
+        if self._drag is drag and drag is not None and (
+                not QApplication.mouseButtons() & Qt.LeftButton or not owns_grab):
             self._cancel()
 
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
             return
+        self._clear_lost_grab()
         previous_keyboard_focus = self._keyboard_focus
         self.setFocus()
         self._keyboard_focus = False
@@ -388,6 +408,7 @@ class WrapCanvas(QWidget):
         drag = self._drag
         index = self._drag_index(event.position()) if drag['moved'] else self._hit(event.position())
         self._drag = None
+        self._clear_lost_grab()
         self.animation.stop()
         self._committed_rect = QRectF(self._preview)
         self._preview = QRectF()

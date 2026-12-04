@@ -225,7 +225,7 @@ class FrozenSpellcursor(FloatingSpellcursor):
         self.invalidate_capture(restore=False)
         try:
             snapshot = self.target_snapshot()
-            bounds = self.target.source_bounds(snapshot[-1]) if snapshot is not None else None
+            bounds = self.target.source_bounds(snapshot.selection_local_bounds) if snapshot is not None else None
             if bounds is None:
                 self.status.setText("FROZEN · keep the outline entirely inside the displayed image")
                 return
@@ -586,4 +586,5 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 

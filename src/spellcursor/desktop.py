@@ -38,7 +38,7 @@ class SelectionHandle(QPushButton):
         owner = getattr(self, 'owner', None)
         if event.type() == QEvent.UngrabMouse and owner and owner._drag:
             drag = owner._drag
-            QTimer.singleShot(0, lambda: owner._cancel_lost_grab(drag))
+            owner._defer_lost_grab(drag)
         return super().event(event)
 
     def forward_mouse(self, event, method):
@@ -918,7 +918,7 @@ class DesktopSpellcursor(WrapCanvas):
                 'Role match only; app identity unavailable.')
 
     def accept_element(self, target):
-        if not self._drag:
+        if not self._drag or not self._drag['moved']:
             return
         point = QCursor.pos()
         target = validated_target(target)
@@ -1414,11 +1414,16 @@ class DesktopSpellcursor(WrapCanvas):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
+            if hasattr(self.source, 'cancel_element_probe'):
+                self.source.cancel_element_probe()
             self._press = event.position()
             self.begin_selection()
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() != Qt.LeftButton or not self._drag:
+            event.ignore()
+            return
         stationary = self._press is not None and self._drag is not None and not self._drag['moved']
         on_handle = self._press is not None and self.handle_rect().contains(self._press)
         if stationary and on_handle:
@@ -1430,7 +1435,11 @@ class DesktopSpellcursor(WrapCanvas):
             or any(self.run_rect(run).adjusted(-9,-9,9,9).contains(self._press)
                    for run in self.selected_runs()))
         target = self._generic_target if self._drag and self._drag_index(event.position()) < 0 else None
+        release_point = event.globalPosition().toPoint()
         if target and not QRectF(*target['bounds']).contains(event.globalPosition()):
+            target = None
+        if target and 'point' in target and target['point'] != (
+                release_point.x(), release_point.y()):
             target = None
         super().mouseReleaseEvent(event)
         if hasattr(self.source,'cancel_element_probe'):
@@ -1455,7 +1464,11 @@ class DesktopSpellcursor(WrapCanvas):
             self.source.request_element(event.globalPosition().toPoint())
             if self._generic_target:
                 x,y,w,h = self._generic_target['bounds']
-                if not QRectF(x,y,w,h).contains(event.globalPosition()):
+                point = event.globalPosition().toPoint()
+                observed_point = self._generic_target.get('point')
+                if (not QRectF(x,y,w,h).contains(event.globalPosition())
+                        or (observed_point is not None
+                            and observed_point != (point.x(), point.y()))):
                     self._generic_target = None
                     self._generic_key = None
         # A message hover is only a preview until release. As soon as the
@@ -1489,9 +1502,12 @@ class DesktopSpellcursor(WrapCanvas):
         self.update_mask()
 
     def wheelEvent(self, event):
-        if hasattr(self.source, 'request_scroll'):
-            self.source.request_scroll('down' if event.angleDelta().y() < 0 else 'up')
+        delta = event.pixelDelta().y() or event.angleDelta().y()
+        if delta and hasattr(self.source, 'request_scroll'):
+            self.source.request_scroll('down' if delta < 0 else 'up')
             event.accept()
+        else:
+            event.ignore()
 
     def closeEvent(self, event):
         # Even a deferred close invalidates an outstanding export request.
@@ -1523,6 +1539,7 @@ class DesktopSpellcursor(WrapCanvas):
                     'Spellcursor could not verify the pending recovery queue. The latest visible snapshot '
                     'may not have been retained.')
         self._startup_timer.stop()
+        self._cancel()
         self.animation.stop()
         self.feedback.stop()
         self._toolbar_delay.stop()

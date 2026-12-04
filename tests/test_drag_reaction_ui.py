@@ -1,6 +1,47 @@
 from test_desktop import Source, DesktopSpellcursor, Journal, QTest, QCursor, QImage, QPainter, QPointF, Qt
 
 
+def test_drop_requires_left_release_at_the_recognized_point(tmp_path, monkeypatch):
+    from qtpy.QtCore import QEvent
+    from qtpy.QtGui import QMouseEvent
+    journal = Journal(tmp_path / 'release.sqlite')
+    surface = DesktopSpellcursor(journal=journal, source=Source())
+    surface.reduced_motion = True
+    surface.resize(700, 400)
+    surface.show()
+    surface.accept_snapshot(dict(scope='room', complete=True, messages=[
+        dict(id='1', text='Pinned', bounds=[50, 80, 240, 60])]))
+    surface.set_selected(['1'])
+    menus = []
+    monkeypatch.setattr(surface, 'show_element_actions', lambda *args: menus.append(args))
+    point = QPointF(450, 220).toPoint()
+    global_point = surface.mapToGlobal(point)
+    QTest.mousePress(surface, Qt.LeftButton, pos=surface.active_rect().center().toPoint())
+    QTest.mouseMove(surface, point)
+    QCursor.setPos(global_point)
+    surface.accept_element(dict(role='button', name='Example', description='',
+        bounds=[global_point.x()-5, global_point.y()-5, 120, 40],
+        point=(global_point.x(), global_point.y())))
+    assert surface._generic_target is not None
+    drag, press = surface._drag, QPointF(surface._press)
+    right_release = QMouseEvent(QEvent.MouseButtonRelease, QPointF(point),
+        QPointF(global_point), Qt.RightButton, Qt.LeftButton, Qt.NoModifier)
+    surface.mouseReleaseEvent(right_release)
+    assert surface._drag is drag and surface._press == press
+    assert surface._generic_target is not None and menus == []
+    # The new release is still inside the element, but its exact point was
+    # never probed. It must not open an action menu based on the old result.
+    release_point = point + QPointF(2, 0).toPoint()
+    QTest.mouseRelease(surface, Qt.LeftButton, pos=release_point)
+    assert menus == [] and surface._drag is None and surface._press is None
+    assert surface.selected_ids == ('1',)
+    rest = QPointF(surface.handle_position)
+    QTest.mouseRelease(surface, Qt.LeftButton, pos=point)
+    assert surface.handle_position == rest and menus == []
+    surface.close()
+    journal.close()
+
+
 def test_extension_drag_feedback_repeated_cancel_and_malformed_target(tmp_path, monkeypatch):
     from test_drag_reactions import catalog
     journal = Journal(tmp_path / 'reaction.sqlite')

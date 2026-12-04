@@ -28,6 +28,7 @@ from .core import (
     _clamp_to_bounds,
     _make_stroke_rng,
 )
+from .kinematics import reparameterize_by_curvature
 
 DEFAULT_DISTANCE_THRESHOLDS: tuple[float, ...] = (
     12.0, 18.0, 26.0, 39.0, 58.0, 87.0, 130.0, 190.0, 260.0, 360.0, 500.0, 750.0,
@@ -276,19 +277,22 @@ class TrajectoryBank:
             max_jump_ratio=max_jump_ratio,
         )
 
-    def match(
+    def match_top_k(
         self,
         distance: float,
         heading_rad: float,
         *,
+        k: int = 3,
         max_scale_ratio: float = 1.65,
         allow_adjacent_octants: bool = True,
         rng: random.Random | None = None,
-    ) -> NormalizedStroke | None:
-        """Select a matching normalized stroke near ``(distance, heading_rad)``."""
+    ) -> list[NormalizedStroke]:
+        """Select up to ``k`` close normalized strokes ranked by scale and heading fit."""
+        if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+            raise ValueError("k must be a positive integer")
         dist = _check_finite_float(distance, "distance")
         if dist <= 0.0 or self._count == 0:
-            return None
+            return []
         ratio = _check_range(max_scale_ratio, 1.0, 5.0, "max_scale_ratio")
         target_bucket = distance_to_bucket(dist, self.distance_thresholds)
         target_octant = angle_to_octant(heading_rad)
@@ -302,20 +306,47 @@ class TrajectoryBank:
         max_len = dist * ratio
         max_bucket = len(self.distance_thresholds)
 
-        # Tier 1: exact distance bucket & exact/adjacent octant
-        # Tier 2: +/- 1..2 distance buckets within scale ratio
+        scored: list[tuple[float, int, NormalizedStroke]] = []
+        seq = 0
         for bucket_delta in (0, -1, 1, -2, 2):
             bucket = target_bucket + bucket_delta
             if not 0 <= bucket <= max_bucket:
                 continue
             for octant in octants:
-                candidates = [
-                    s for s in self._buckets.get((bucket, octant), ())
-                    if min_len <= s.chord_length <= max_len
-                ]
-                if candidates:
-                    return generator.choice(candidates)
-        return None
+                for s in self._buckets.get((bucket, octant), ()):
+                    if min_len <= s.chord_length <= max_len:
+                        ang_diff = abs((s.heading_rad - heading_rad + math.pi) % math.tau - math.pi)
+                        score = abs(math.log(s.chord_length / dist)) + 0.6 * ang_diff
+                        scored.append((score, seq, s))
+                        seq += 1
+
+        if not scored:
+            return []
+        scored.sort(key=lambda item: (item[0], item[1]))
+        pool_size = min(len(scored), max(k * 2, 6))
+        pool = [item[2] for item in scored[:pool_size]]
+        pick_count = min(k, len(pool))
+        return generator.sample(pool, pick_count)
+
+    def match(
+        self,
+        distance: float,
+        heading_rad: float,
+        *,
+        max_scale_ratio: float = 1.65,
+        allow_adjacent_octants: bool = True,
+        rng: random.Random | None = None,
+    ) -> NormalizedStroke | None:
+        """Select a matching normalized stroke near ``(distance, heading_rad)``."""
+        matches = self.match_top_k(
+            distance,
+            heading_rad,
+            k=1,
+            max_scale_ratio=max_scale_ratio,
+            allow_adjacent_octants=allow_adjacent_octants,
+            rng=rng,
+        )
+        return matches[0] if matches else None
 
     def to_dict(self) -> dict[str, object]:
         strokes: list[dict[str, object]] = []
@@ -377,7 +408,7 @@ class TrajectoryBank:
         rng = random.Random(seed)
         bank = cls()
         bounds = ScreenBounds(-5000, -5000, 5000, 5000)
-        distances = (20.0, 48.0, 105.0, 210.0, 420.0, 680.0)
+        distances = (22.0, 48.0, 95.0, 180.0, 320.0, 520.0, 820.0, 1200.0)
 
         for idx in range(count):
             octant = idx % OCTANT_COUNT
@@ -395,12 +426,14 @@ class TrajectoryBank:
 
 @dataclass(frozen=True, slots=True)
 class BankConfig:
-    """Replay and transformation settings for ``BankMotionPlanner``."""
+    """Replay, morphing, and transformation settings for ``BankMotionPlanner``."""
 
     max_scale_ratio: float = 1.65
     allow_adjacent_octants: bool = True
     allow_mirror: bool = False
     micro_variation: float = 0.006
+    morph_k: int = 3
+    curvature_coupling: float = 0.25
     seed: int | None = None
 
     def __post_init__(self) -> None:
@@ -410,6 +443,9 @@ class BankConfig:
         if not isinstance(self.allow_mirror, bool):
             raise ValueError("allow_mirror must be bool")
         _check_range(self.micro_variation, 0.0, 0.05, "micro_variation")
+        if isinstance(self.morph_k, bool) or not isinstance(self.morph_k, int) or not 1 <= self.morph_k <= 8:
+            raise ValueError("morph_k must be an integer between 1 and 8")
+        _check_range(self.curvature_coupling, 0.0, 0.50, "curvature_coupling")
         if self.seed is not None and (isinstance(self.seed, bool) or not isinstance(self.seed, int)):
             raise ValueError("seed must be an integer or None")
 
@@ -490,15 +526,23 @@ class BankMotionPlanner:
 
         rng = self._stroke_rng(request)
         heading = math.atan2(dy, dx)
-        stroke = self.bank.match(
+        strokes = self.bank.match_top_k(
             dist,
             heading,
+            k=self.config.morph_k,
             max_scale_ratio=self.config.max_scale_ratio,
             allow_adjacent_octants=self.config.allow_adjacent_octants,
             rng=rng,
         )
-        if stroke is None:
+        if not strokes:
             return self.fallback.plan(request)
+
+        if len(strokes) == 1:
+            weights = [1.0]
+        else:
+            raw_w = [rng.gammavariate(1.5, 1.0) for _ in strokes]
+            total_w = sum(raw_w)
+            weights = [w / total_w for w in raw_w] if total_w > 1e-12 else [1.0 / len(strokes)] * len(strokes)
 
         tx = dx / dist
         ty = dy / dist
@@ -512,7 +556,12 @@ class BankMotionPlanner:
         samples = [TimedPoint(0.0, request.start)]
         for i in range(1, intervals):
             u = i / intervals
-            u_along, v_perp = _sample_canonical(stroke, u)
+            u_along = 0.0
+            v_perp = 0.0
+            for stroke, w in zip(strokes, weights):
+                su, sv = _sample_canonical(stroke, u)
+                u_along += w * su
+                v_perp += w * sv
             v_perp *= mirror
             taper = math.sin(math.pi * u) ** 2
             micro = micro_amp * taper * math.sin(freq * math.pi * u + phase)
@@ -521,7 +570,12 @@ class BankMotionPlanner:
             samples.append(TimedPoint(request.duration_s * u, _clamp_to_bounds(px, py, request.bounds)))
 
         samples.append(TimedPoint(request.duration_s, request.end))
-        return Trajectory(request, tuple(samples))
+        coupled = reparameterize_by_curvature(
+            tuple(samples),
+            request,
+            coupling=self.config.curvature_coupling,
+        )
+        return Trajectory(request, coupled)
 
 
 def _sample_trajectory_at(trajectory: Trajectory, target_t: float) -> Point:

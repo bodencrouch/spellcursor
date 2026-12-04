@@ -2,34 +2,29 @@
 
 from __future__ import annotations
 
-import math
-
 from spellcursor.pointer_planner import MotionRequest, MotionSession, Point, ScreenBounds
 from spellcursor_extensions.fluid_motion import (
     BankConfig,
     BankMotionPlanner,
+    FluidMotionController,
     FluidMotionPlanner,
     ForceFieldConfig,
     ForceFieldPlanner,
     HybridMotionPlanner,
     MotionProfile,
+    SessionState,
+    SigmaLognormalConfig,
+    SigmaLognormalPlanner,
     SplineConfig,
     SplineMotionPlanner,
     TrajectoryBank,
+    evaluate_trajectory,
 )
 
 
 def _summarize(name: str, planner, request: MotionRequest) -> None:
     trajectory = planner.plan(request)
-    dx = request.end.x - request.start.x
-    dy = request.end.y - request.start.y
-    chord = math.hypot(dx, dy)
-    max_arc = 0.0
-    for sample in trajectory.samples:
-        px = sample.position.x - request.start.x
-        py = sample.position.y - request.start.y
-        deviation = abs(px * dy - py * dx) / chord if chord > 0 else 0.0
-        max_arc = max(max_arc, deviation)
+    metrics = evaluate_trajectory(trajectory)
 
     session = MotionSession(trajectory)
     emitted = 0
@@ -41,7 +36,10 @@ def _summarize(name: str, planner, request: MotionRequest) -> None:
 
     print(
         f"{name}: samples={len(trajectory.samples)}, polled={emitted}, "
-        f"duration={request.duration_s:.3f}s, max_arc={max_arc:.2f}px, state={session.state.value}"
+        f"max_arc={metrics.max_lateral_deviation:.2f}px, "
+        f"peak_t={metrics.peak_speed_time_ratio:.2f}, "
+        f"ldj={metrics.log_dimensionless_jerk:.2f}, "
+        f"peaks={metrics.submovement_peaks}, state={session.state.value}"
     )
 
 
@@ -54,6 +52,7 @@ def main() -> int:
 
     planners = (
         ("FluidMotionPlanner", FluidMotionPlanner(MotionProfile.balanced(seed=42))),
+        ("SigmaLognormalPlanner", SigmaLognormalPlanner(SigmaLognormalConfig.balanced(seed=42))),
         ("ForceFieldPlanner", ForceFieldPlanner(ForceFieldConfig.balanced(seed=42))),
         ("SplineMotionPlanner", SplineMotionPlanner(SplineConfig.balanced(seed=42))),
         ("BankMotionPlanner", bank_planner),
@@ -61,6 +60,16 @@ def main() -> int:
     )
     for name, planner in planners:
         _summarize(name, planner, request)
+
+    controller = FluidMotionController(
+        SigmaLognormalPlanner(SigmaLognormalConfig.balanced(seed=42)),
+        session=SessionState(seed=42),
+    )
+    chain = controller.plan_waypoints(
+        (Point(120, 820), Point(540, 610), Point(980, 390), Point(1340, 260)),
+        bounds,
+    )
+    print(f"WaypointChain: segments={len(chain)}, stroke_count={controller.session.stroke_count}")
     return 0
 
 

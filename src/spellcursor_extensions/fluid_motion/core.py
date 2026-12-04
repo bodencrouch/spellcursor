@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import random
-from typing import Protocol
+from typing import Protocol, Sequence
 
 from spellcursor.pointer_planner import (
     MAX_COORDINATE,
@@ -341,6 +341,66 @@ class FluidMotionPlanner:
         return Trajectory(request, tuple(samples))
 
 
+class SessionState:
+    """Persistent Ornstein-Uhlenbeck session dynamics across sequential strokes."""
+
+    def __init__(
+        self,
+        *,
+        seed: int | None = None,
+        chirality_bias: float | None = None,
+        drift_rate: float = 0.15,
+        drift_noise: float = 0.05,
+    ) -> None:
+        if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+            raise ValueError("seed must be an integer or None")
+        self.drift_rate = _check_range(drift_rate, 0.01, 1.0, "drift_rate")
+        self.drift_noise = _check_range(drift_noise, 0.0, 0.25, "drift_noise")
+        self._rng = random.Random() if seed is None else random.Random(seed)
+        if chirality_bias is None:
+            self.chirality_bias = self._rng.uniform(-0.35, 0.35)
+        else:
+            self.chirality_bias = _check_range(chirality_bias, -0.5, 0.5, "chirality_bias")
+        self.tempo_scale: float = 1.0
+        self.curvature_scale: float = 1.0
+        self.stroke_count: int = 0
+
+    def next_profile(self, base: MotionProfile) -> MotionProfile:
+        """Advance bounded session state and return a modulated ``MotionProfile``."""
+        if not isinstance(base, MotionProfile):
+            raise ValueError("base must be MotionProfile")
+        self.tempo_scale = min(
+            1.22,
+            max(
+                0.82,
+                self.tempo_scale
+                + self.drift_rate * (1.0 - self.tempo_scale)
+                + self._rng.gauss(0.0, self.drift_noise),
+            ),
+        )
+        self.curvature_scale = min(
+            1.30,
+            max(
+                0.75,
+                self.curvature_scale
+                + self.drift_rate * (1.0 - self.curvature_scale)
+                + self._rng.gauss(0.0, self.drift_noise),
+            ),
+        )
+        self.stroke_count += 1
+        return MotionProfile(
+            curvature=min(0.35, max(0.0, base.curvature * self.curvature_scale)),
+            anisotropy=min(1.0, max(0.0, base.anisotropy + 0.10 * abs(self.chirality_bias))),
+            overshoot_ratio=base.overshoot_ratio,
+            corrective_phase=base.corrective_phase,
+            micro_variation=base.micro_variation,
+            asymmetry=base.asymmetry,
+            fitts_a_s=min(2.0, max(0.0, base.fitts_a_s * self.tempo_scale)),
+            fitts_b_s=min(2.0, max(0.0, base.fitts_b_s * self.tempo_scale)),
+            seed=base.seed,
+        )
+
+
 class FluidMotionController:
     """High-level helper for region-targeted planning and continuous course retargeting."""
 
@@ -349,6 +409,7 @@ class FluidMotionController:
         planner: _PlannerLike | None = None,
         *,
         profile: MotionProfile | None = None,
+        session: SessionState | None = None,
     ) -> None:
         if planner is None:
             resolved_profile = profile if profile is not None else MotionProfile.balanced()
@@ -366,8 +427,11 @@ class FluidMotionController:
                 resolved_profile = planner.profile
             else:
                 resolved_profile = MotionProfile.balanced()
+        if session is not None and not isinstance(session, SessionState):
+            raise ValueError("session must be SessionState")
         self.planner = planner
         self.profile = resolved_profile
+        self.session = session
         self._rng = random.Random() if resolved_profile.seed is None else random.Random(resolved_profile.seed)
 
     def build_request(
@@ -406,6 +470,8 @@ class FluidMotionController:
             distance,
             target.effective_width(start),
         )
+        if self.session is not None:
+            duration_s = min(MAX_DURATION_S, max(MIN_DURATION_S, duration_s * self.session.tempo_scale))
         return MotionRequest(
             start=start,
             end=end,
@@ -431,7 +497,121 @@ class FluidMotionController:
             sample_interval_s=sample_interval_s,
             approach_bias=approach_bias,
         )
+        if self.session is not None:
+            modulated = self.session.next_profile(self.profile)
+            if isinstance(self.planner, FluidMotionPlanner):
+                return FluidMotionPlanner(modulated).plan(request)
         return self.planner.plan(request)
+
+    def plan_waypoints(
+        self,
+        waypoints: Sequence[Point],
+        bounds: ScreenBounds,
+        *,
+        durations_s: Sequence[float] | None = None,
+        dwell_s: float = 0.0,
+        sample_interval_s: float = 1 / 120,
+        curvature_coupling: float = 0.25,
+    ) -> tuple[Trajectory, ...]:
+        """Plan a multi-waypoint chain with C2 quintic Hermite corner velocity continuity."""
+        from .kinematics import reparameterize_by_curvature
+
+        if not isinstance(bounds, ScreenBounds):
+            raise ValueError("bounds must be ScreenBounds")
+        pts = tuple(waypoints)
+        if len(pts) < 2 or any(not isinstance(p, Point) or not bounds.contains(p) for p in pts):
+            raise ValueError("waypoints must contain at least 2 Points inside bounds")
+        dwell = _check_finite_float(dwell_s, "dwell_s")
+        if dwell < 0.0:
+            raise ValueError("dwell_s must be nonnegative")
+        _check_range(sample_interval_s, 0.001, 1.0, "sample_interval_s")
+        coupling = _check_range(curvature_coupling, 0.0, 0.50, "curvature_coupling")
+
+        seg_count = len(pts) - 1
+        if durations_s is None:
+            seg_durations: list[float] = []
+            for a, b in zip(pts, pts[1:]):
+                dist = math.hypot(b.x - a.x, b.y - a.y)
+                dur = self.profile.estimate_duration_s(dist)
+                if self.session is not None:
+                    dur = min(MAX_DURATION_S, max(MIN_DURATION_S, dur * self.session.tempo_scale))
+                seg_durations.append(dur)
+        else:
+            if len(durations_s) != seg_count:
+                raise ValueError("durations_s length must equal len(waypoints) - 1")
+            seg_durations = [
+                _check_range(d, MIN_DURATION_S, MAX_DURATION_S, "duration")
+                for d in durations_s
+            ]
+
+        # Compute corner velocities (zero at start/end, and at corners if dwelling or turning > 120 deg).
+        velocities: list[tuple[float, float]] = [(0.0, 0.0)]
+        for k in range(1, len(pts) - 1):
+            if dwell > 0.0:
+                velocities.append((0.0, 0.0))
+                continue
+            p_prev, p_cur, p_next = pts[k - 1], pts[k], pts[k + 1]
+            d_in = math.hypot(p_cur.x - p_prev.x, p_cur.y - p_prev.y)
+            d_out = math.hypot(p_next.x - p_cur.x, p_next.y - p_cur.y)
+            if d_in <= 1e-9 or d_out <= 1e-9:
+                velocities.append((0.0, 0.0))
+                continue
+            ux_in, uy_in = (p_cur.x - p_prev.x) / d_in, (p_cur.y - p_prev.y) / d_in
+            ux_out, uy_out = (p_next.x - p_cur.x) / d_out, (p_next.y - p_cur.y) / d_out
+            cos_turn = ux_in * ux_out + uy_in * uy_out
+            if cos_turn < -0.5:
+                velocities.append((0.0, 0.0))
+                continue
+            t_in, t_out = seg_durations[k - 1], seg_durations[k]
+            vx = (p_next.x - p_prev.x) / (t_in + t_out)
+            vy = (p_next.y - p_prev.y) / (t_in + t_out)
+            turn_scale = 0.5 * (1.0 + cos_turn)
+            vx *= turn_scale
+            vy *= turn_scale
+            vmag = math.hypot(vx, vy)
+            max_speed = 0.85 * min(d_in / t_in, d_out / t_out)
+            if vmag > max_speed and vmag > 1e-12:
+                ratio = max_speed / vmag
+                vx *= ratio
+                vy *= ratio
+            velocities.append((vx, vy))
+        velocities.append((0.0, 0.0))
+
+        trajectories: list[Trajectory] = []
+        for idx in range(seg_count):
+            start_pt, end_pt = pts[idx], pts[idx + 1]
+            t_total = seg_durations[idx]
+            vx0, vy0 = velocities[idx]
+            vx1, vy1 = velocities[idx + 1]
+            request = MotionRequest(
+                start=start_pt,
+                end=end_pt,
+                bounds=bounds,
+                duration_s=t_total,
+                sample_interval_s=sample_interval_s,
+            )
+            intervals = min(
+                MAX_SAMPLES - 1,
+                max(1, math.ceil(request.duration_s / request.sample_interval_s)),
+            )
+            dx = end_pt.x - start_pt.x
+            dy = end_pt.y - start_pt.y
+            samples: list[TimedPoint] = [TimedPoint(0.0, start_pt)]
+            for i in range(1, intervals):
+                u = i / intervals
+                h01 = u ** 3 * (10.0 + u * (-15.0 + 6.0 * u))
+                h10 = u - 6.0 * (u ** 3) + 8.0 * (u ** 4) - 3.0 * (u ** 5)
+                h11 = -4.0 * (u ** 3) + 7.0 * (u ** 4) - 3.0 * (u ** 5)
+                px = start_pt.x + dx * h01 + vx0 * t_total * h10 + vx1 * t_total * h11
+                py = start_pt.y + dy * h01 + vy0 * t_total * h10 + vy1 * t_total * h11
+                samples.append(TimedPoint(t_total * u, _clamp_to_bounds(px, py, bounds)))
+            samples.append(TimedPoint(t_total, end_pt))
+            coupled = reparameterize_by_curvature(tuple(samples), request, coupling=coupling)
+            trajectories.append(Trajectory(request, coupled))
+            if self.session is not None:
+                self.session.next_profile(self.profile)
+
+        return tuple(trajectories)
 
     def retarget(
         self,

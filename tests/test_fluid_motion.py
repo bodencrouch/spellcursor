@@ -31,13 +31,19 @@ from spellcursor_extensions import (
     ForceFieldConfig,
     ForceFieldPlanner,
     HybridMotionPlanner,
+    KinematicMetrics,
     MotionProfile,
     RecordedSample,
+    SessionState,
+    SigmaLognormalConfig,
+    SigmaLognormalPlanner,
     SplineConfig,
     SplineMotionPlanner,
     TargetRegion,
     TrajectoryBank,
     bundled_motion_planners,
+    evaluate_trajectory,
+    reparameterize_by_curvature,
 )
 
 
@@ -94,9 +100,10 @@ class FluidMotionTests(unittest.TestCase):
         planners = bundled_motion_planners()
         self.assertEqual(
             set(planners),
-            {"fluid", "force_field", "spline", "bank", "hybrid"},
+            {"fluid", "lognormal", "force_field", "spline", "bank", "hybrid"},
         )
         self.assertIs(planners["fluid"], FluidMotionPlanner)
+        self.assertIs(planners["lognormal"], SigmaLognormalPlanner)
         self.assertIs(planners["force_field"], ForceFieldPlanner)
         self.assertIs(planners["spline"], SplineMotionPlanner)
         self.assertIs(planners["bank"], BankMotionPlanner)
@@ -311,9 +318,9 @@ class FluidMotionTests(unittest.TestCase):
         fb_traj = fallback_planner.plan(self.request)
         self.assertEqual(fb_traj.samples[-1].position, self.request.end)
 
-        # Populate synthetic across all 8 octants
-        syn = TrajectoryBank.populate_synthetic(64, seed=42)
-        self.assertEqual(len(syn), 64)
+        # Populate synthetic across all 8 octants and distance tiers
+        syn = TrajectoryBank.populate_synthetic(128, seed=42)
+        self.assertEqual(len(syn), 128)
         octants_present = {octant for _, octant in syn.bucket_counts()}
         self.assertEqual(octants_present, set(range(8)))
 
@@ -325,14 +332,21 @@ class FluidMotionTests(unittest.TestCase):
             self.assertEqual(len(loaded), len(syn))
             self.assertEqual(loaded.bucket_counts(), syn.bucket_counts())
 
-        # Replay via BankMotionPlanner + HybridMotionPlanner
-        bank_planner = BankMotionPlanner(syn, BankConfig(seed=42, allow_mirror=True))
-        bank_traj = bank_planner.plan(self.request)
-        self.assertEqual(bank_traj.samples[0], TimedPoint(0.0, self.request.start))
-        self.assertEqual(bank_traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
-        self.assertTrue(all(self.bounds.contains(s.position) for s in bank_traj.samples))
+        # Replay via BankMotionPlanner (K-NN morphing) + HybridMotionPlanner
+        matches = syn.match_top_k(math.hypot(1300, 580), math.atan2(-580, 1300), k=3, rng=random.Random(1))
+        self.assertGreaterEqual(len(matches), 2)
+        self.assertLessEqual(len(matches), 3)
 
-        hybrid = HybridMotionPlanner(bank_planner, ForceFieldPlanner(ForceFieldConfig.balanced(seed=42)), bank_weight=0.6)
+        single_planner = BankMotionPlanner(syn, BankConfig(seed=42, morph_k=1, allow_mirror=False))
+        morph_planner = BankMotionPlanner(syn, BankConfig(seed=42, morph_k=3, allow_mirror=False))
+        single_traj = single_planner.plan(self.request)
+        morph_traj = morph_planner.plan(self.request)
+        self.assertEqual(morph_traj.samples[0], TimedPoint(0.0, self.request.start))
+        self.assertEqual(morph_traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
+        self.assertTrue(all(self.bounds.contains(s.position) for s in morph_traj.samples))
+        self.assertNotEqual(single_traj.samples, morph_traj.samples)
+
+        hybrid = HybridMotionPlanner(morph_planner, ForceFieldPlanner(ForceFieldConfig.balanced(seed=42)), bank_weight=0.6)
         hybrid_traj = hybrid.plan(self.request)
         self.assertEqual(hybrid_traj.samples[0], TimedPoint(0.0, self.request.start))
         self.assertEqual(hybrid_traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
@@ -340,14 +354,125 @@ class FluidMotionTests(unittest.TestCase):
         self.assertGreater(_max_chord_deviation(hybrid_traj), 1.0)
 
         # Out-of-range distance triggers fallback cleanly
-        huge_req = MotionRequest(Point(0, 0), Point(1800, 1000), self.bounds, duration_s=0.5)
-        self.assertEqual(bank_planner.plan(huge_req).samples[-1].position, huge_req.end)
+        huge_bounds = ScreenBounds(0, 0, 4000, 3000)
+        huge_req = MotionRequest(Point(0, 0), Point(3500, 2200), huge_bounds, duration_s=0.8)
+        self.assertEqual(morph_planner.plan(huge_req).samples[-1].position, huge_req.end)
+
+    def test_sigma_lognormal_planner_invariants_asymmetry_and_stress(self) -> None:
+        for cfg in (
+            SigmaLognormalConfig.balanced(seed=15),
+            SigmaLognormalConfig.crisp(seed=15),
+            SigmaLognormalConfig.relaxed(seed=15),
+        ):
+            with self.subTest(cfg=cfg):
+                planner = SigmaLognormalPlanner(cfg)
+                traj = planner.plan(self.request)
+                self.assertEqual(traj.samples[0], TimedPoint(0.0, self.request.start))
+                self.assertEqual(traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
+                self.assertTrue(all(self.bounds.contains(s.position) for s in traj.samples))
+                metrics = evaluate_trajectory(traj)
+                self.assertGreater(metrics.max_lateral_deviation, 1.0)
+                self.assertLess(metrics.peak_speed_time_ratio, 0.55)
+
+        seeded = SigmaLognormalPlanner(SigmaLognormalConfig.balanced(seed=64))
+        self.assertEqual(seeded.plan(self.request), seeded.plan(self.request))
+        unseeded = SigmaLognormalPlanner(SigmaLognormalConfig.balanced(seed=None))
+        self.assertNotEqual(unseeded.plan(self.request).samples, unseeded.plan(self.request).samples)
+
+        stationary = MotionRequest(Point(20, 30), Point(20, 30), ScreenBounds(20, 30, 20, 30))
+        self.assertTrue(all(s.position == Point(20, 30) for s in seeded.plan(stationary).samples))
+        self.assertEqual(len(seeded.plan(replace(self.request, duration_s=MIN_DURATION_S)).samples), 2)
+
+        rng = random.Random(303)
+        bounds = ScreenBounds(-2000, -1000, 2000, 1000)
+        for _ in range(150):
+            a = Point(rng.uniform(-2000, 2000), rng.uniform(-1000, 1000))
+            b = Point(rng.uniform(-2000, 2000), rng.uniform(-1000, 1000))
+            req = MotionRequest(a, b, bounds, rng.uniform(MIN_DURATION_S, MAX_DURATION_S), 0.02)
+            traj = seeded.plan(req)
+            self.assertEqual(traj.samples[0].position, a)
+            self.assertEqual(traj.samples[-1].position, b)
+            self.assertTrue(all(bounds.contains(s.position) for s in traj.samples))
+
+    def test_kinematics_metrics_and_curvature_reparameterization(self) -> None:
+        straight = ReferencePlanner().plan(self.request)
+        s_metrics = evaluate_trajectory(straight)
+        self.assertIsInstance(s_metrics, KinematicMetrics)
+        self.assertAlmostEqual(s_metrics.path_efficiency, 1.0, places=4)
+        self.assertLess(s_metrics.max_lateral_deviation, 1e-6)
+        self.assertEqual(s_metrics.submovement_peaks, 1)
+
+        stationary = ReferencePlanner().plan(MotionRequest(Point(0, 0), Point(0, 0), self.bounds))
+        z_metrics = evaluate_trajectory(stationary)
+        self.assertEqual(z_metrics.chord_length, 0.0)
+        self.assertEqual(z_metrics.path_efficiency, 1.0)
+        self.assertEqual(z_metrics.peak_speed, 0.0)
+
+        # Sharp bend trajectory should slow down near apex after curvature coupling
+        req = MotionRequest(Point(0, 0), Point(200, 0), ScreenBounds(-500, -500, 500, 500), duration_s=0.4, sample_interval_s=0.02)
+        raw_pts = []
+        for i in range(21):
+            u = i / 20
+            x = 200.0 * u
+            y = 100.0 * (1.0 - abs(2.0 * u - 1.0))
+            raw_pts.append(TimedPoint(0.4 * u, Point(x, y)))
+        warped = reparameterize_by_curvature(tuple(raw_pts), req, coupling=0.33, curvature_gain=20.0)
+        self.assertEqual(warped[0], raw_pts[0])
+        self.assertEqual(warped[-1], raw_pts[-1])
+        apex_speed = math.hypot(warped[10].position.x - warped[9].position.x, warped[10].position.y - warped[9].position.y)
+        entry_speed = math.hypot(warped[2].position.x - warped[1].position.x, warped[2].position.y - warped[1].position.y)
+        self.assertLess(apex_speed, entry_speed)
+
+    def test_session_state_and_waypoint_chaining(self) -> None:
+        session = SessionState(seed=12)
+        base = MotionProfile.balanced(seed=12)
+        for _ in range(40):
+            modulated = session.next_profile(base)
+            self.assertGreaterEqual(session.tempo_scale, 0.82)
+            self.assertLessEqual(session.tempo_scale, 1.22)
+            self.assertGreaterEqual(session.curvature_scale, 0.75)
+            self.assertLessEqual(session.curvature_scale, 1.30)
+            self.assertIsInstance(modulated, MotionProfile)
+        self.assertEqual(session.stroke_count, 40)
+
+        controller = FluidMotionController(
+            SigmaLognormalPlanner(SigmaLognormalConfig.balanced(seed=12)),
+            profile=base,
+            session=session,
+        )
+        region = TargetRegion(800, 300, 880, 360)
+        region_traj = controller.plan_to_region(Point(100, 100), region, self.bounds)
+        self.assertTrue(region.contains(region_traj.samples[-1].position))
+        self.assertEqual(session.stroke_count, 41)
+
+        # Continuous waypoint chain (dwell_s == 0): non-zero corner velocity
+        waypoints = (Point(100, 700), Point(450, 500), Point(900, 320), Point(1300, 260))
+        segments = controller.plan_waypoints(waypoints, self.bounds, dwell_s=0.0, curvature_coupling=0.0)
+        self.assertEqual(len(segments), 3)
+        for idx, seg in enumerate(segments):
+            self.assertEqual(seg.samples[0].position, waypoints[idx])
+            self.assertEqual(seg.samples[-1].position, waypoints[idx + 1])
+            self.assertTrue(all(self.bounds.contains(s.position) for s in seg.samples))
+        end_seg0 = segments[0].samples[-1].position
+        prev_seg0 = segments[0].samples[-2].position
+        dt0 = segments[0].samples[-1].at_s - segments[0].samples[-2].at_s
+        corner_speed = math.hypot(end_seg0.x - prev_seg0.x, end_seg0.y - prev_seg0.y) / dt0
+        self.assertGreater(corner_speed, 50.0)
+
+        # Dwelling waypoint chain (dwell_s > 0): corner comes to smooth rest
+        dwell_segments = controller.plan_waypoints(waypoints, self.bounds, dwell_s=0.1, curvature_coupling=0.0)
+        d_end = dwell_segments[0].samples[-1].position
+        d_prev = dwell_segments[0].samples[-2].position
+        d_dt = dwell_segments[0].samples[-1].at_s - dwell_segments[0].samples[-2].at_s
+        dwell_corner_speed = math.hypot(d_end.x - d_prev.x, d_end.y - d_prev.y) / d_dt
+        self.assertLess(dwell_corner_speed, 25.0)
 
     def test_pointer_movement_integration_all_planners(self) -> None:
         bank = TrajectoryBank.populate_synthetic(40, seed=7)
         bank_planner = BankMotionPlanner(bank, BankConfig(seed=7))
         planners = (
             FluidMotionPlanner(MotionProfile.balanced(seed=7)),
+            SigmaLognormalPlanner(SigmaLognormalConfig.balanced(seed=7)),
             ForceFieldPlanner(ForceFieldConfig.balanced(seed=7)),
             SplineMotionPlanner(SplineConfig.balanced(seed=7)),
             bank_planner,
@@ -419,10 +544,35 @@ class FluidMotionTests(unittest.TestCase):
         for kwargs in (
             {"max_scale_ratio": 0.5},
             {"micro_variation": 0.2},
+            {"morph_k": 0},
+            {"morph_k": True},
+            {"curvature_coupling": 0.8},
             {"seed": True},
         ):
             with self.subTest(bank_kwargs=kwargs), self.assertRaises(ValueError):
                 BankConfig(**kwargs)
+
+        for kwargs in (
+            {"sigma": 0.05},
+            {"arc_angle_rad": 1.0},
+            {"anisotropy": -0.1},
+            {"signal_noise": 0.3},
+            {"corrective_onset": 0.1},
+            {"curvature_coupling": 0.8},
+            {"micro_variation": 0.1},
+            {"seed": True},
+        ):
+            with self.subTest(log_kwargs=kwargs), self.assertRaises(ValueError):
+                SigmaLognormalConfig(**kwargs)
+
+        with self.assertRaises(ValueError):
+            SessionState(drift_rate=2.0)
+        with self.assertRaises(ValueError):
+            SessionState(chirality_bias=1.0)
+        with self.assertRaises(ValueError):
+            SigmaLognormalPlanner("bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            evaluate_trajectory("bad")  # type: ignore[arg-type]
 
         with self.assertRaises(ValueError):
             MotionProfile().estimate_duration_s(-1.0, 10.0)
@@ -448,6 +598,12 @@ class FluidMotionTests(unittest.TestCase):
             controller.build_request(Point(0, 0), TargetRegion(1900, 1000, 1950, 1050), self.bounds)
         with self.assertRaises(ValueError):
             controller.retarget(Point(0, 0), (math.nan, 0.0), Point(10, 10), self.bounds, 0.2)
+        with self.assertRaises(ValueError):
+            controller.plan_waypoints((Point(0, 0),), self.bounds)
+        with self.assertRaises(ValueError):
+            controller.plan_waypoints((Point(0, 0), Point(10, 10)), self.bounds, durations_s=(0.1, 0.2))
+        with self.assertRaises(ValueError):
+            controller.plan_waypoints((Point(0, 0), Point(10, 10)), self.bounds, dwell_s=-0.1)
 
 
 if __name__ == "__main__":

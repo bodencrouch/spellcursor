@@ -12,13 +12,19 @@ from .fluid_motion import (
     ForceFieldConfig,
     ForceFieldPlanner,
     HybridMotionPlanner,
+    KinematicMetrics,
     MotionProfile,
     NormalizedStroke,
     RecordedSample,
+    SessionState,
+    SigmaLognormalConfig,
+    SigmaLognormalPlanner,
     SplineConfig,
     SplineMotionPlanner,
     TargetRegion,
     TrajectoryBank,
+    evaluate_trajectory,
+    reparameterize_by_curvature,
 )
 
 DEFAULT_MESSAGE_ADAPTER = 'discord'
@@ -31,6 +37,7 @@ def bundled_message_adapters():
 def bundled_motion_planners():
     return {
         'fluid': FluidMotionPlanner,
+        'lognormal': SigmaLognormalPlanner,
         'force_field': ForceFieldPlanner,
         'spline': SplineMotionPlanner,
         'bank': BankMotionPlanner,

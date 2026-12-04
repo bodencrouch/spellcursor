@@ -15,11 +15,21 @@ from .core import (
     FluidMotionController,
     FluidMotionPlanner,
     MotionProfile,
+    SessionState,
     TargetRegion,
 )
 from .force_field import (
     ForceFieldConfig,
     ForceFieldPlanner,
+)
+from .kinematics import (
+    KinematicMetrics,
+    evaluate_trajectory,
+    reparameterize_by_curvature,
+)
+from .lognormal import (
+    SigmaLognormalConfig,
+    SigmaLognormalPlanner,
 )
 from .spline import (
     SplineConfig,
@@ -35,13 +45,19 @@ __all__ = [
     "ForceFieldConfig",
     "ForceFieldPlanner",
     "HybridMotionPlanner",
+    "KinematicMetrics",
     "MotionProfile",
     "NormalizedStroke",
     "RecordedSample",
+    "SessionState",
+    "SigmaLognormalConfig",
+    "SigmaLognormalPlanner",
     "SplineConfig",
     "SplineMotionPlanner",
     "TargetRegion",
     "TrajectoryBank",
     "angle_to_octant",
     "distance_to_bucket",
+    "evaluate_trajectory",
+    "reparameterize_by_curvature",
 ]

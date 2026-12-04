@@ -21,6 +21,10 @@ Console entry points:
 - `spellcursor-accessibility`
 - `spellcursor-live`
 
+## Extensions
+
+Bundled extensions include fluid cursor trajectory planning via `spellcursor_extensions.fluid_motion` (see [docs/FLUID_MOTION.md](docs/FLUID_MOTION.md)).
+
 ## Tests
 
 ```sh

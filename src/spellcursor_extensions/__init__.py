@@ -5,10 +5,20 @@ No user directories, entry points, environment variables or network are loaded.
 """
 from .discord import DiscordMessageAdapter
 from .fluid_motion import (
+    BankConfig,
+    BankMotionPlanner,
     FluidMotionController,
     FluidMotionPlanner,
+    ForceFieldConfig,
+    ForceFieldPlanner,
+    HybridMotionPlanner,
     MotionProfile,
+    NormalizedStroke,
+    RecordedSample,
+    SplineConfig,
+    SplineMotionPlanner,
     TargetRegion,
+    TrajectoryBank,
 )
 
 DEFAULT_MESSAGE_ADAPTER = 'discord'
@@ -19,7 +29,13 @@ def bundled_message_adapters():
 
 
 def bundled_motion_planners():
-    return {'fluid': FluidMotionPlanner}
+    return {
+        'fluid': FluidMotionPlanner,
+        'force_field': ForceFieldPlanner,
+        'spline': SplineMotionPlanner,
+        'bank': BankMotionPlanner,
+        'hybrid': HybridMotionPlanner,
+    }
 
 # Shipped namespace reservations belong to the distribution, not the host.
 RESERVED_PACKAGE_IDS = frozenset({'spellcursor.accessibility', 'spellcursor.discord'})

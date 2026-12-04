@@ -1,14 +1,11 @@
-"""Pure-Python fluid trajectory planning extension for Spellcursor.
-
-Synthesizes continuous, bounded pointer paths conforming to Spellcursor's
-``TrajectoryPlanner`` contract without device access or input injection.
-"""
+"""Core fluid trajectory synthesis and region-aware motion controller."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
 import random
+from typing import Protocol
 
 from spellcursor.pointer_planner import (
     MAX_COORDINATE,
@@ -21,6 +18,10 @@ from spellcursor.pointer_planner import (
     TimedPoint,
     Trajectory,
 )
+
+
+class _PlannerLike(Protocol):
+    def plan(self, request: MotionRequest) -> Trajectory: ...
 
 
 def _check_finite_float(value: float, name: str) -> float:
@@ -48,10 +49,18 @@ def _quintic_ease(u: float) -> float:
 
 
 def _clamp_to_bounds(x: float, y: float, bounds: ScreenBounds) -> Point:
+    x = min(MAX_COORDINATE, max(-MAX_COORDINATE, x))
+    y = min(MAX_COORDINATE, max(-MAX_COORDINATE, y))
     return Point(
         min(bounds.right, max(bounds.left, x)),
         min(bounds.bottom, max(bounds.top, y)),
     )
+
+
+def _make_stroke_rng(seed: int | None, fallback_rng: random.Random, *parts: object) -> random.Random:
+    if seed is None:
+        return fallback_rng
+    return random.Random(":".join(repr(p) for p in (seed, *parts)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,10 +184,14 @@ class TargetRegion:
         dy = center.y - start.y
         dist = math.hypot(dx, dy)
         if dist <= 1e-9:
-            return max(1.0, min(self.width, self.height) if (self.width > 0 and self.height > 0) else max(self.width, self.height))
+            return max(
+                1.0,
+                min(self.width, self.height)
+                if (self.width > 0 and self.height > 0)
+                else max(self.width, self.height),
+            )
         ux = abs(dx / dist)
         uy = abs(dy / dist)
-        # Ray-box projection span along approach direction.
         if ux < 1e-9:
             span = self.height
         elif uy < 1e-9:
@@ -207,7 +220,6 @@ class TargetRegion:
         tx = (dx / dist) if dist > 1e-9 else 0.0
         ty = (dy / dist) if dist > 1e-9 else 0.0
 
-        # Shift slightly toward the entry side along the travel direction.
         mean_x = center.x - tx * (self.width * 0.5 * bias)
         mean_y = center.y - ty * (self.height * 0.5 * bias)
 
@@ -232,13 +244,16 @@ class FluidMotionPlanner:
         self._rng = random.Random() if profile.seed is None else random.Random(profile.seed)
 
     def _stroke_rng(self, request: MotionRequest) -> random.Random:
-        if self.profile.seed is None:
-            return self._rng
-        seed_key = (
-            f"{self.profile.seed}:{request.start.x!r}:{request.start.y!r}:"
-            f"{request.end.x!r}:{request.end.y!r}:{request.duration_s!r}:{request.sample_interval_s!r}"
+        return _make_stroke_rng(
+            self.profile.seed,
+            self._rng,
+            request.start.x,
+            request.start.y,
+            request.end.x,
+            request.end.y,
+            request.duration_s,
+            request.sample_interval_s,
         )
-        return random.Random(seed_key)
 
     def plan(self, request: MotionRequest) -> Trajectory:
         if not isinstance(request, MotionRequest):
@@ -267,14 +282,12 @@ class FluidMotionPlanner:
         ny = tx
         theta = math.atan2(dy, dx)
 
-        # Heading-dependent lateral arc: smoothly modulates curvature sign and magnitude.
         aniso_bias = self.profile.anisotropy * math.sin(2.0 * theta + 0.5)
         raw_arc = rng.gauss(aniso_bias * 0.65, 0.55)
         arc_dir = 1.0 if raw_arc >= 0.0 else -1.0
         arc_scale = self.profile.curvature * dist * (0.45 + 0.55 * min(1.8, abs(raw_arc)))
         arc_amp = arc_dir * min(arc_scale, max(24.0, dist * self.profile.curvature * 1.4))
 
-        # Subtle longitudinal + lateral overshoot absorbed smoothly in the settling window.
         use_overshoot = dist > 24.0 and self.profile.overshoot_ratio > 0.0 and self.profile.corrective_phase > 0.0
         if use_overshoot:
             over_long = dist * self.profile.overshoot_ratio * rng.uniform(0.35, 1.0)
@@ -285,7 +298,6 @@ class FluidMotionPlanner:
             over_x = 0.0
             over_y = 0.0
 
-        # Low-amplitude band-limited harmonic micro-variation, tapered to zero at endpoints.
         micro_amp = self.profile.micro_variation * min(dist, 420.0)
         phase1 = rng.uniform(0.0, math.tau)
         phase2 = rng.uniform(0.0, math.tau)
@@ -299,15 +311,12 @@ class FluidMotionPlanner:
         samples = [TimedPoint(0.0, request.start)]
         for i in range(1, intervals):
             u = i / intervals
-            # Skewed minimum-jerk envelope: slightly brisker launch, gentler terminal approach.
             u_skew = u ** asymmetry
             progress = _quintic_ease(u_skew)
 
-            # Smooth lateral arc peaking near mid-stroke with zero derivatives at ends.
             arc_env = math.sin(math.pi * u) ** 1.5
             lat_offset = arc_amp * arc_env
 
-            # Smooth overshoot + corrective submovement blend, zero at both ends.
             if use_overshoot:
                 lead_env = _quintic_ease(min(1.0, u / settle_start)) if settle_start > 0.0 else 1.0
                 if u <= settle_start:
@@ -318,7 +327,6 @@ class FluidMotionPlanner:
             else:
                 settle_env = 0.0
 
-            # Tapered harmonic micro-variation.
             taper = math.sin(math.pi * u) ** 2
             micro = micro_amp * taper * (
                 0.65 * math.sin(freq1 * math.pi * u + phase1)
@@ -327,10 +335,6 @@ class FluidMotionPlanner:
 
             px = request.start.x + dx * progress + over_x * settle_env + nx * (lat_offset + micro)
             py = request.start.y + dy * progress + over_y * settle_env + ny * (lat_offset + micro)
-
-            # Guard against extreme intermediate coordinates before clamping to bounds.
-            px = min(MAX_COORDINATE, max(-MAX_COORDINATE, px))
-            py = min(MAX_COORDINATE, max(-MAX_COORDINATE, py))
             samples.append(TimedPoint(request.duration_s * u, _clamp_to_bounds(px, py, request.bounds)))
 
         samples.append(TimedPoint(request.duration_s, request.end))
@@ -340,12 +344,31 @@ class FluidMotionPlanner:
 class FluidMotionController:
     """High-level helper for region-targeted planning and continuous course retargeting."""
 
-    def __init__(self, planner: FluidMotionPlanner | None = None) -> None:
+    def __init__(
+        self,
+        planner: _PlannerLike | None = None,
+        *,
+        profile: MotionProfile | None = None,
+    ) -> None:
         if planner is None:
-            planner = FluidMotionPlanner()
-        elif not isinstance(planner, FluidMotionPlanner):
-            raise ValueError("planner must be FluidMotionPlanner")
+            resolved_profile = profile if profile is not None else MotionProfile.balanced()
+            if not isinstance(resolved_profile, MotionProfile):
+                raise ValueError("profile must be MotionProfile")
+            planner = FluidMotionPlanner(resolved_profile)
+        elif not callable(getattr(planner, "plan", None)):
+            raise ValueError("planner must implement plan(MotionRequest)")
+        else:
+            if profile is not None:
+                if not isinstance(profile, MotionProfile):
+                    raise ValueError("profile must be MotionProfile")
+                resolved_profile = profile
+            elif isinstance(getattr(planner, "profile", None), MotionProfile):
+                resolved_profile = planner.profile
+            else:
+                resolved_profile = MotionProfile.balanced()
         self.planner = planner
+        self.profile = resolved_profile
+        self._rng = random.Random() if resolved_profile.seed is None else random.Random(resolved_profile.seed)
 
     def build_request(
         self,
@@ -367,17 +390,19 @@ class FluidMotionController:
                 and bounds.contains(Point(target.right, target.bottom))):
             raise ValueError("target region must lie inside screen bounds")
 
-        if self.planner.profile.seed is None:
-            rng = self.planner._rng
-        else:
-            seed_key = (
-                f"{self.planner.profile.seed}:{start.x!r}:{start.y!r}:"
-                f"{target.left!r}:{target.top!r}:{target.right!r}:{target.bottom!r}"
-            )
-            rng = random.Random(seed_key)
+        rng = _make_stroke_rng(
+            self.profile.seed,
+            self._rng,
+            start.x,
+            start.y,
+            target.left,
+            target.top,
+            target.right,
+            target.bottom,
+        )
         end = target.sample_point(start, approach_bias=approach_bias, rng=rng)
         distance = math.hypot(end.x - start.x, end.y - start.y)
-        duration_s = self.planner.profile.estimate_duration_s(
+        duration_s = self.profile.estimate_duration_s(
             distance,
             target.effective_width(start),
         )
@@ -440,23 +465,11 @@ class FluidMotionController:
         samples = [TimedPoint(0.0, current)]
         for i in range(1, intervals):
             u = i / intervals
-            # Quintic Hermite basis preserving p(0)=current, p'(0)=velocity, p''(0)=0
-            # and landing smoothly with p(T)=new_end, p'(T)=0, p''(T)=0.
             h01 = u ** 3 * (10.0 + u * (-15.0 + 6.0 * u))
             h10 = u - 6.0 * (u ** 3) + 8.0 * (u ** 4) - 3.0 * (u ** 5)
             px = current.x + dx * h01 + vx * t_total * h10
             py = current.y + dy * h01 + vy * t_total * h10
-            px = min(MAX_COORDINATE, max(-MAX_COORDINATE, px))
-            py = min(MAX_COORDINATE, max(-MAX_COORDINATE, py))
             samples.append(TimedPoint(t_total * u, _clamp_to_bounds(px, py, bounds)))
 
         samples.append(TimedPoint(t_total, new_end))
         return Trajectory(request, tuple(samples))
-
-
-__all__ = [
-    "FluidMotionController",
-    "FluidMotionPlanner",
-    "MotionProfile",
-    "TargetRegion",
-]

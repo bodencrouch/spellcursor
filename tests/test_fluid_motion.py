@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
+from pathlib import Path
 import random
+import tempfile
 import unittest
 
 from spellcursor.desktop_input import Capabilities, Capability, CoordinateSpace
@@ -22,10 +24,19 @@ from spellcursor.pointer_planner import (
     TimedPoint,
 )
 from spellcursor_extensions import (
+    BankConfig,
+    BankMotionPlanner,
     FluidMotionController,
     FluidMotionPlanner,
+    ForceFieldConfig,
+    ForceFieldPlanner,
+    HybridMotionPlanner,
     MotionProfile,
+    RecordedSample,
+    SplineConfig,
+    SplineMotionPlanner,
     TargetRegion,
+    TrajectoryBank,
     bundled_motion_planners,
 )
 
@@ -61,15 +72,35 @@ class _Backend:
             self.on_move()
 
 
+def _max_chord_deviation(traj) -> float:
+    req = traj.request
+    dx = req.end.x - req.start.x
+    dy = req.end.y - req.start.y
+    chord = math.hypot(dx, dy)
+    if chord == 0.0:
+        return 0.0
+    return max(
+        abs((s.position.x - req.start.x) * dy - (s.position.y - req.start.y) * dx) / chord
+        for s in traj.samples
+    )
+
+
 class FluidMotionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.bounds = ScreenBounds(0, 0, 1919, 1079)
         self.request = MotionRequest(Point(100, 800), Point(1400, 220), self.bounds, duration_s=0.45)
 
-    def test_bundled_registry_exposes_fluid_planner(self) -> None:
+    def test_bundled_registry_exposes_all_planners(self) -> None:
         planners = bundled_motion_planners()
-        self.assertIn("fluid", planners)
+        self.assertEqual(
+            set(planners),
+            {"fluid", "force_field", "spline", "bank", "hybrid"},
+        )
         self.assertIs(planners["fluid"], FluidMotionPlanner)
+        self.assertIs(planners["force_field"], ForceFieldPlanner)
+        self.assertIs(planners["spline"], SplineMotionPlanner)
+        self.assertIs(planners["bank"], BankMotionPlanner)
+        self.assertIs(planners["hybrid"], HybridMotionPlanner)
 
     def test_exact_endpoints_increasing_times_and_bounds(self) -> None:
         for preset in (
@@ -91,19 +122,8 @@ class FluidMotionTests(unittest.TestCase):
     def test_curvature_differs_from_straight_reference(self) -> None:
         fluid = FluidMotionPlanner(MotionProfile.balanced(seed=5)).plan(self.request)
         straight = ReferencePlanner().plan(self.request)
-        dx = self.request.end.x - self.request.start.x
-        dy = self.request.end.y - self.request.start.y
-        chord = math.hypot(dx, dy)
-        max_fluid = max(
-            abs((s.position.x - self.request.start.x) * dy - (s.position.y - self.request.start.y) * dx) / chord
-            for s in fluid.samples
-        )
-        max_straight = max(
-            abs((s.position.x - self.request.start.x) * dy - (s.position.y - self.request.start.y) * dx) / chord
-            for s in straight.samples
-        )
-        self.assertLess(max_straight, 1e-6)
-        self.assertGreater(max_fluid, 3.0)
+        self.assertLess(_max_chord_deviation(straight), 1e-6)
+        self.assertGreater(_max_chord_deviation(fluid), 3.0)
 
     def test_smooth_acceleration_and_deceleration_envelope(self) -> None:
         req = replace(self.request, duration_s=0.6, sample_interval_s=0.01)
@@ -130,7 +150,6 @@ class FluidMotionTests(unittest.TestCase):
         bounds = ScreenBounds(-2000, -1000, 2000, 1000)
         planner = FluidMotionPlanner(MotionProfile.relaxed(seed=31))
 
-        # Stationary and minimum/maximum duration bounds
         stationary = MotionRequest(Point(-12, 34), Point(-12, 34), ScreenBounds(-12, 34, -12, 34))
         self.assertTrue(all(s.position == stationary.start for s in planner.plan(stationary).samples))
         self.assertEqual(len(planner.plan(replace(self.request, duration_s=MIN_DURATION_S)).samples), 2)
@@ -161,6 +180,11 @@ class FluidMotionTests(unittest.TestCase):
         self.assertEqual(traj.samples[-1].position, traj.request.end)
         self.assertTrue(all(self.bounds.contains(s.position) for s in traj.samples))
 
+        # Works with alternative planners too
+        spline_ctrl = FluidMotionController(SplineMotionPlanner(SplineConfig.balanced(seed=4)), profile=profile)
+        spline_traj = spline_ctrl.plan_to_region(Point(100, 100), region, self.bounds)
+        self.assertTrue(region.contains(spline_traj.samples[-1].position))
+
     def test_retarget_preserves_initial_velocity_and_lands_cleanly(self) -> None:
         controller = FluidMotionController(FluidMotionPlanner(MotionProfile.balanced(seed=1)))
         current = Point(400.0, 500.0)
@@ -177,44 +201,184 @@ class FluidMotionTests(unittest.TestCase):
         self.assertGreater(vx_init, 400.0)
         self.assertLess(vy_init, -150.0)
 
-    def test_pointer_movement_integration_complete_cancel_takeover(self) -> None:
-        planner = FluidMotionPlanner(MotionProfile.balanced(seed=7))
+    def test_force_field_planner_invariants_presets_and_dynamics(self) -> None:
+        for cfg in (
+            ForceFieldConfig.balanced(seed=21),
+            ForceFieldConfig.crisp(seed=21),
+            ForceFieldConfig.relaxed(seed=21),
+        ):
+            with self.subTest(cfg=cfg):
+                planner = ForceFieldPlanner(cfg)
+                traj = planner.plan(self.request)
+                self.assertEqual(traj.samples[0], TimedPoint(0.0, self.request.start))
+                self.assertEqual(traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
+                self.assertTrue(all(self.bounds.contains(s.position) for s in traj.samples))
+                self.assertGreater(_max_chord_deviation(traj), 1.0)
+
+        seeded = ForceFieldPlanner(ForceFieldConfig.balanced(seed=88))
+        self.assertEqual(seeded.plan(self.request), seeded.plan(self.request))
+        unseeded = ForceFieldPlanner(ForceFieldConfig.balanced(seed=None))
+        self.assertNotEqual(unseeded.plan(self.request).samples, unseeded.plan(self.request).samples)
+
+        rng = random.Random(77)
+        bounds = ScreenBounds(-2000, -1000, 2000, 1000)
+        for _ in range(100):
+            a = Point(rng.uniform(-2000, 2000), rng.uniform(-1000, 1000))
+            b = Point(rng.uniform(-2000, 2000), rng.uniform(-1000, 1000))
+            req = MotionRequest(a, b, bounds, rng.uniform(MIN_DURATION_S, MAX_DURATION_S), 0.02)
+            traj = seeded.plan(req)
+            self.assertEqual(traj.samples[0].position, a)
+            self.assertEqual(traj.samples[-1].position, b)
+            self.assertTrue(all(bounds.contains(s.position) for s in traj.samples))
+
+        # Stationary and extreme durations
+        stationary = MotionRequest(Point(5, 5), Point(5, 5), ScreenBounds(5, 5, 5, 5))
+        self.assertTrue(all(s.position == Point(5, 5) for s in seeded.plan(stationary).samples))
+        self.assertEqual(len(seeded.plan(replace(self.request, duration_s=MIN_DURATION_S)).samples), 2)
+        self.assertEqual(len(seeded.plan(replace(self.request, duration_s=MAX_DURATION_S, sample_interval_s=0.001)).samples), MAX_SAMPLES)
+
+    def test_spline_planner_invariants_gaussian_pacing_and_long_distance(self) -> None:
+        for cfg in (
+            SplineConfig.balanced(seed=33),
+            SplineConfig.crisp(seed=33),
+            SplineConfig.relaxed(seed=33),
+        ):
+            with self.subTest(cfg=cfg):
+                planner = SplineMotionPlanner(cfg)
+                traj = planner.plan(self.request)
+                self.assertEqual(traj.samples[0], TimedPoint(0.0, self.request.start))
+                self.assertEqual(traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
+                self.assertTrue(all(self.bounds.contains(s.position) for s in traj.samples))
+                self.assertGreater(_max_chord_deviation(traj), 1.0)
+
+        cfg = SplineConfig.balanced(seed=44)
+        self.assertGreater(cfg.estimate_duration_s(1500.0, 12.0), cfg.estimate_duration_s(100.0, 40.0))
+        planner = SplineMotionPlanner(cfg)
+        self.assertEqual(planner.plan(self.request), planner.plan(self.request))
+        unseeded = SplineMotionPlanner(SplineConfig.balanced(seed=None))
+        self.assertNotEqual(unseeded.plan(self.request).samples, unseeded.plan(self.request).samples)
+
+        # Gaussian bell pacing: start and end slower than midpoint
+        paced = planner.plan(replace(self.request, duration_s=0.6, sample_interval_s=0.01))
+        speeds = [
+            math.hypot(b.position.x - a.position.x, b.position.y - a.position.y) / (b.at_s - a.at_s)
+            for a, b in zip(paced.samples, paced.samples[1:])
+        ]
+        mid = len(speeds) // 2
+        self.assertLess(speeds[0], speeds[mid])
+        self.assertLess(speeds[-1], speeds[mid])
+
+        # Long distance across huge bounds (no factorial overflow)
+        huge_bounds = ScreenBounds(-10000, -10000, 10000, 10000)
+        huge_req = MotionRequest(Point(-9000, -9000), Point(9000, 9000), huge_bounds, duration_s=1.5)
+        huge_traj = planner.plan(huge_req)
+        self.assertEqual(huge_traj.samples[-1].position, huge_req.end)
+
+        rng = random.Random(55)
+        bounds = ScreenBounds(-2000, -1000, 2000, 1000)
+        for _ in range(100):
+            a = Point(rng.uniform(-2000, 2000), rng.uniform(-1000, 1000))
+            b = Point(rng.uniform(-2000, 2000), rng.uniform(-1000, 1000))
+            req = MotionRequest(a, b, bounds, rng.uniform(MIN_DURATION_S, MAX_DURATION_S), 0.02)
+            traj = planner.plan(req)
+            self.assertEqual(traj.samples[0].position, a)
+            self.assertEqual(traj.samples[-1].position, b)
+            self.assertTrue(all(bounds.contains(s.position) for s in traj.samples))
+
+    def test_trajectory_bank_outlier_filtering_json_replay_and_hybrid(self) -> None:
+        bank = TrajectoryBank()
+        # Reject huge arc/chord outlier
+        outlier = [
+            RecordedSample(0.0, 0.0, 0.0),
+            RecordedSample(50.0, 400.0, 0.1),
+            RecordedSample(100.0, 0.0, 0.2),
+        ]
+        self.assertFalse(bank.add_stroke(outlier))
+        # Reject abrupt jump outlier
+        jump_outlier = [
+            RecordedSample(0.0, 0.0, 0.0),
+            RecordedSample(10.0, 1.0, 0.05),
+            RecordedSample(85.0, 2.0, 0.10),
+            RecordedSample(95.0, 1.0, 0.15),
+            RecordedSample(100.0, 0.0, 0.20),
+        ]
+        self.assertFalse(bank.add_stroke(jump_outlier))
+        # Reject tiny <2px stroke
+        self.assertFalse(bank.add_raw_points([(0.0, 0.0, 0.0), (1.0, 0.0, 0.1)]))
+
+        # Empty bank falls back cleanly
+        fallback_planner = BankMotionPlanner(bank, BankConfig(seed=19))
+        fb_traj = fallback_planner.plan(self.request)
+        self.assertEqual(fb_traj.samples[-1].position, self.request.end)
+
+        # Populate synthetic across all 8 octants
+        syn = TrajectoryBank.populate_synthetic(64, seed=42)
+        self.assertEqual(len(syn), 64)
+        octants_present = {octant for _, octant in syn.bucket_counts()}
+        self.assertEqual(octants_present, set(range(8)))
+
+        # JSON save / load round-trip
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "bank.json"
+            syn.save(path)
+            loaded = TrajectoryBank.load(path)
+            self.assertEqual(len(loaded), len(syn))
+            self.assertEqual(loaded.bucket_counts(), syn.bucket_counts())
+
+        # Replay via BankMotionPlanner + HybridMotionPlanner
+        bank_planner = BankMotionPlanner(syn, BankConfig(seed=42, allow_mirror=True))
+        bank_traj = bank_planner.plan(self.request)
+        self.assertEqual(bank_traj.samples[0], TimedPoint(0.0, self.request.start))
+        self.assertEqual(bank_traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
+        self.assertTrue(all(self.bounds.contains(s.position) for s in bank_traj.samples))
+
+        hybrid = HybridMotionPlanner(bank_planner, ForceFieldPlanner(ForceFieldConfig.balanced(seed=42)), bank_weight=0.6)
+        hybrid_traj = hybrid.plan(self.request)
+        self.assertEqual(hybrid_traj.samples[0], TimedPoint(0.0, self.request.start))
+        self.assertEqual(hybrid_traj.samples[-1], TimedPoint(self.request.duration_s, self.request.end))
+        self.assertTrue(all(self.bounds.contains(s.position) for s in hybrid_traj.samples))
+        self.assertGreater(_max_chord_deviation(hybrid_traj), 1.0)
+
+        # Out-of-range distance triggers fallback cleanly
+        huge_req = MotionRequest(Point(0, 0), Point(1800, 1000), self.bounds, duration_s=0.5)
+        self.assertEqual(bank_planner.plan(huge_req).samples[-1].position, huge_req.end)
+
+    def test_pointer_movement_integration_all_planners(self) -> None:
+        bank = TrajectoryBank.populate_synthetic(40, seed=7)
+        bank_planner = BankMotionPlanner(bank, BankConfig(seed=7))
+        planners = (
+            FluidMotionPlanner(MotionProfile.balanced(seed=7)),
+            ForceFieldPlanner(ForceFieldConfig.balanced(seed=7)),
+            SplineMotionPlanner(SplineConfig.balanced(seed=7)),
+            bank_planner,
+            HybridMotionPlanner(bank_planner),
+        )
         req = MotionRequest(Point(10, 10), Point(310, 210), self.bounds, duration_s=0.05, sample_interval_s=0.01)
 
-        backend = _Backend()
-        clock = _Clock()
-        movement = PointerMovement(backend, req, space=CoordinateSpace.DESKTOP_LOGICAL, planner=planner, clock=clock)
-        report = movement.run()
-        self.assertEqual(report.state, MovementState.COMPLETED)
-        self.assertEqual((backend.moves[-1].x, backend.moves[-1].y), (310, 210))
+        for planner in planners:
+            with self.subTest(planner=type(planner).__name__):
+                backend = _Backend()
+                clock = _Clock()
+                movement = PointerMovement(backend, req, space=CoordinateSpace.DESKTOP_LOGICAL, planner=planner, clock=clock)
+                report = movement.run()
+                self.assertEqual(report.state, MovementState.COMPLETED)
+                self.assertEqual((backend.moves[-1].x, backend.moves[-1].y), (310, 210))
 
-        # Cancellation mid-flight
-        backend_cancel = _Backend()
-        clock_cancel = _Clock()
-        movement_cancel = PointerMovement(
-            backend_cancel, req, space=CoordinateSpace.DESKTOP_LOGICAL, planner=planner, clock=clock_cancel
-        )
-        clock_cancel.on_sleep = movement_cancel.cancel
-        self.assertEqual(movement_cancel.run().state, MovementState.CANCELLED)
-        self.assertEqual(len(backend_cancel.moves), 1)
+        # Cancellation and user takeover mid-flight
+        for stop_method, expected in (("cancel", MovementState.CANCELLED), ("user_takeover", MovementState.USER_TAKEOVER)):
+            backend = _Backend()
+            clock = _Clock()
+            movement = PointerMovement(backend, req, space=CoordinateSpace.DESKTOP_LOGICAL, planner=planners[1], clock=clock)
+            clock.on_sleep = getattr(movement, stop_method)
+            self.assertEqual(movement.run().state, expected)
+            self.assertEqual(len(backend.moves), 1)
 
-        # User takeover mid-flight
-        backend_takeover = _Backend()
-        clock_takeover = _Clock()
-        movement_takeover = PointerMovement(
-            backend_takeover, req, space=CoordinateSpace.DESKTOP_LOGICAL, planner=planner, clock=clock_takeover
-        )
-        clock_takeover.on_sleep = movement_takeover.user_takeover
-        self.assertEqual(movement_takeover.run().state, MovementState.USER_TAKEOVER)
-        self.assertEqual(len(backend_takeover.moves), 1)
-
-        # MotionSession polling
-        session = MotionSession(planner.plan(req))
+        session = MotionSession(planners[2].plan(req))
         self.assertEqual(session.poll(0.0).position, req.start)
         self.assertEqual(session.poll(req.duration_s).position, req.end)
         self.assertEqual(session.state, MotionState.COMPLETED)
 
-    def test_rejects_invalid_inputs(self) -> None:
+    def test_rejects_invalid_inputs_and_configs(self) -> None:
         for kwargs in (
             {"curvature": -0.1},
             {"curvature": 0.5},
@@ -229,6 +393,37 @@ class FluidMotionTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 MotionProfile(**kwargs)
 
+        for kwargs in (
+            {"gravity": 0.1},
+            {"drift": -1.0},
+            {"max_step": 1.0},
+            {"target_radius": 0.5},
+            {"min_wait_weight": 2.0, "max_wait_weight": 1.0},
+            {"speed_range": (3.0, 1.0)},
+            {"seed": False},
+        ):
+            with self.subTest(ff_kwargs=kwargs), self.assertRaises(ValueError):
+                ForceFieldConfig(**kwargs)
+
+        for kwargs in (
+            {"control_spacing": 5.0},
+            {"control_variance": -1.0},
+            {"gaussian_sigma": 0.01},
+            {"max_controls": 1},
+            {"max_controls": True},
+            {"seed": True},
+        ):
+            with self.subTest(sp_kwargs=kwargs), self.assertRaises(ValueError):
+                SplineConfig(**kwargs)
+
+        for kwargs in (
+            {"max_scale_ratio": 0.5},
+            {"micro_variation": 0.2},
+            {"seed": True},
+        ):
+            with self.subTest(bank_kwargs=kwargs), self.assertRaises(ValueError):
+                BankConfig(**kwargs)
+
         with self.assertRaises(ValueError):
             MotionProfile().estimate_duration_s(-1.0, 10.0)
         with self.assertRaises(ValueError):
@@ -238,7 +433,15 @@ class FluidMotionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             FluidMotionPlanner("bad")  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
-            FluidMotionPlanner().plan("bad")  # type: ignore[arg-type]
+            ForceFieldPlanner("bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            SplineMotionPlanner("bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            BankMotionPlanner("bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            HybridMotionPlanner(BankMotionPlanner(TrajectoryBank()), bank_weight=1.5)
+        with self.assertRaises(ValueError):
+            TrajectoryBank().add_raw_points([(0, 0, 0.2), (10, 10, 0.1)])
 
         controller = FluidMotionController()
         with self.assertRaises(ValueError):

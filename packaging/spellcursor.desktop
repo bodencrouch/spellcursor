@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spellcursor
+Comment=Floating desktop cursor overlay utility
+Exec=spellcursor
+Icon=spellcursor
+Categories=Utility;Accessibility;
+Terminal=false

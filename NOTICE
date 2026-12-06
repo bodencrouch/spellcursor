@@ -1,0 +1,46 @@
+Spellcursor
+Copyright (C) 2026 Boden Crouch
+
+This program is free software licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only). See the LICENSE file in the root directory for the full license text.
+
+Corresponding Source Offer (AGPL-3.0 Sections 6(d) and 13):
+Source code for Spellcursor is publicly available at:
+https://github.com/bodencrouch/spellcursor
+
+================================================================================
+Third-Party Software Notices
+================================================================================
+
+Spellcursor integrates with or (in packaged builds) bundles third-party open-source components governed by their respective licenses:
+
+1. PySide6 / Qt 6
+   License: GNU Lesser General Public License v3.0 (LGPL-3.0-only) / GPL-2.0 / GPL-3.0
+   Notes: PySide6 (LGPL-3.0) is the preferred Qt binding for packaged distributions.
+
+2. PyQt5 / PyQt6 (optional source/environment extras only)
+   License: GNU General Public License v3.0 (GPL-3.0-only)
+   Notes: Combined distributions using GPL-3.0 PyQt bindings are subject to GPL-3.0 reciprocal obligations (compatible with AGPL-3.0-only via AGPL-3.0 Section 13).
+
+3. QtPy
+   License: MIT License
+
+4. Tesseract OCR and English traineddata (tessdata)
+   License: Apache License, Version 2.0 (Apache-2.0)
+
+5. PyGObject and AT-SPI2 (at-spi2-core)
+   License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+
+6. python-xlib (optional linux-window extra)
+   License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+
+7. spellcursor-sdk (optional sdk extra)
+   License: MIT License
+
+8. PyInstaller (used to build standalone AppImage artifacts)
+   License: GNU General Public License v2.0 or later with PyInstaller Bootloader Exception
+
+================================================================================
+Trademark and Non-Affiliation Notice
+================================================================================
+
+All third-party product names, logos, and trademarks (including Qt, Tesseract, Cloudflare, and Google) belong to their respective owners and are referenced solely for descriptive identification. Spellcursor is an independent open-source project and is not affiliated with, sponsored by, or endorsed by The Qt Company, Cloudflare Inc., Google LLC, or any third-party application or service.

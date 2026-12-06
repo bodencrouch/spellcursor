@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+if [ "${1:-}" = "--help" ]; then
+    echo 'Usage: run-live-spellcursor --x11'
+    echo 'Opens a stopped live magnifier. Choose area then Start and approve ongoing X11 capture.'
+    exit 0
+fi
+if [ "$#" -ne 1 ] || [ "$1" != "--x11" ]; then
+    echo 'Live capture is opt-in: run-live-spellcursor --x11. No automatic portal fallback.' >&2
+    exit 2
+fi
+PYTHON="${SPELLCURSOR_PYTHON:-/usr/bin/python3}"
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m spellcursor.live_overlay

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+if [ -n "${SPELLCURSOR_PYTHON:-}" ]; then
+    PYTHON="$SPELLCURSOR_PYTHON"
+elif [ -x "$ROOT/.venv/bin/python" ]; then
+    PYTHON="$ROOT/.venv/bin/python"
+else
+    PYTHON="/usr/bin/python3"
+fi
+if ! "$PYTHON" -c 'import qtpy; from qtpy.QtWidgets import QApplication; print(qtpy.API_NAME)' >/dev/null 2>&1; then
+    echo "Spellcursor requires Python 3.11+, QtPy, and a supported Qt binding (PySide6, PyQt6, or PyQt5)." >&2
+    exit 1
+fi
+if [ "${1:-}" != "--help" ] && [ "${1:-}" != "--version" ] && ! command -v tesseract >/dev/null; then
+    echo "Spellcursor OCR requires Tesseract and English data (tesseract, tesseract-langpack-eng)." >&2
+    exit 1
+fi
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m spellcursor "$@"

@@ -7,6 +7,8 @@ never imports package code or executes a command supplied by a package.
 
 from __future__ import annotations
 
+import os
+import stat
 import sys
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -184,20 +186,47 @@ def current_platform() -> str:
     return _normalize_platform(sys.platform)
 
 
-def _read_manifest_file(path: Path, *, match_directory_name: bool = True) -> ExtensionPackage:
-    """Read a bounded regular manifest file and validate it via the shared SDK parser."""
-    if path.is_symlink() or not path.is_file():
+def _read_manifest_file(
+    path: Path,
+    *,
+    match_directory_name: bool = True,
+    allow_reserved_namespace: bool = False,
+) -> ExtensionPackage:
+    """Read a bounded regular manifest file without following symlinks or blocking on FIFOs."""
+    if path.is_symlink():
         raise ManifestError("manifest must be a regular file")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
-        with path.open("rb") as source:
+        fd = os.open(path, flags)
+    except OSError as error:
+        raise ManifestError(f"manifest must be a regular file: {error}") from error
+    try:
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ManifestError("manifest must be a regular file")
             raw = source.read(MAX_MANIFEST_BYTES + 1)
     except OSError as error:
         raise ManifestError(f"manifest is not valid UTF-8 JSON: {error}") from error
-    return parse_manifest(raw, directory=path.parent, match_directory_name=match_directory_name)
+    return parse_manifest(
+        raw,
+        directory=path.parent,
+        match_directory_name=match_directory_name,
+        allow_reserved_namespace=allow_reserved_namespace,
+    )
 
 
-def _read_manifest(directory: Path) -> ExtensionPackage:
-    return _read_manifest_file(directory / MANIFEST_FILENAME, match_directory_name=True)
+def _read_manifest(directory: Path, *, allow_reserved_namespace: bool = False) -> ExtensionPackage:
+    return _read_manifest_file(
+        directory / MANIFEST_FILENAME,
+        match_directory_name=True,
+        allow_reserved_namespace=allow_reserved_namespace,
+    )
 
 
 def parse_manifest(
@@ -205,6 +234,7 @@ def parse_manifest(
     *,
     directory: Path,
     match_directory_name: bool = True,
+    allow_reserved_namespace: bool = False,
 ) -> ExtensionPackage:
     """Parse bounded UTF-8 JSON metadata via ``spellcursor_sdk.manifest``.
 
@@ -213,7 +243,10 @@ def parse_manifest(
     """
     if not isinstance(raw, (bytes, bytearray)):
         raise ManifestError("manifest must be valid UTF-8 JSON bytes")
-    manifest = validate_addon_manifest(bytes(raw), allow_reserved_namespace=True)
+    manifest = validate_addon_manifest(
+        bytes(raw),
+        allow_reserved_namespace=allow_reserved_namespace,
+    )
     extension_id = manifest["id"]
     if match_directory_name and extension_id != directory.name:
         raise ManifestError("package directory name must match its stable id")
@@ -269,6 +302,7 @@ def discover_extensions(
     *,
     app_id: str | None = None,
     platform: str | None = None,
+    allow_reserved_namespace: bool = False,
 ) -> ExtensionCatalog:
     """Discover JSON-only packages beneath ``<user_data_dir>/extensions``.
 
@@ -301,14 +335,31 @@ def discover_extensions(
         directories = directories[:MAX_EXTENSION_ENTRIES]
     directories.sort(key=lambda item: item.name)
     contributed_actions = 0
+    seen_action_ids: set[str] = set(BUILTIN_ACTION_IDS)
+    seen_provider_keys: set[str] = set()
     for directory in directories:
         if directory.is_symlink() or not directory.is_dir():
             diagnostics.append(ExtensionDiagnostic(directory, "package entry must be a real directory"))
             continue
         try:
-            package = _read_manifest(directory)
+            package = _read_manifest(directory, allow_reserved_namespace=allow_reserved_namespace)
         except (ManifestError, OSError, ValueError, TypeError) as error:
-            diagnostics.append(ExtensionDiagnostic(directory, str(error)))
+            ext_id = (
+                directory.name
+                if directory.name == "spellcursor" or directory.name.startswith("spellcursor.")
+                else None
+            )
+            diagnostics.append(ExtensionDiagnostic(directory, str(error), extension_id=ext_id))
+            continue
+        if package.message_provider is not None and package.message_provider.key in seen_provider_keys:
+            diagnostics.append(ExtensionDiagnostic(
+                directory, "Message provider identity is already owned by another extension",
+                extension_id=package.id))
+            continue
+        if seen_action_ids.intersection(action.id for action in package.actions):
+            diagnostics.append(ExtensionDiagnostic(
+                directory, "Action identity collides with a built-in, bundled or earlier extension action",
+                extension_id=package.id))
             continue
         if contributed_actions + len(package.actions) > MAX_TOTAL_EXTENSION_ACTIONS:
             diagnostics.append(ExtensionDiagnostic(
@@ -316,6 +367,9 @@ def discover_extensions(
                 extension_id=package.id))
             continue
         packages.append(package)
+        if package.message_provider is not None:
+            seen_provider_keys.add(package.message_provider.key)
+        seen_action_ids.update(action.id for action in package.actions)
         contributed_actions += len(package.actions)
 
     return ExtensionCatalog(tuple(packages), tuple(diagnostics), app_id, normalized)

@@ -73,27 +73,46 @@ class RunResult:
 
 
 def _kill_group(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
     try:
         if os.name == "posix" and hasattr(os, "killpg"):
             os.killpg(process.pid, signal.SIGKILL)
+        elif os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            if process.poll() is None:
+                process.kill()
         else:
             process.kill()
-    except OSError:
-        pass
+    except (OSError, subprocess.SubprocessError):
+        try:
+            process.kill()
+        except OSError:
+            pass
 
 
 def _read_regular_file(path: str | Path, max_bytes: int, label: str) -> bytes:
     """Safely open and bound-read a regular file across POSIX and Windows."""
-    if hasattr(os, "O_NONBLOCK"):
-        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError(f"{label} must be a regular file")
-            return stream.read(max_bytes + 1)
-    file_stat = os.stat(path)
-    if not stat.S_ISREG(file_stat.st_mode):
+    file_path = Path(path)
+    if file_path.is_symlink():
         raise ValueError(f"{label} must be a regular file")
-    with open(path, "rb") as stream:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    descriptor = os.open(file_path, flags)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f"{label} must be a regular file")
         return stream.read(max_bytes + 1)
 
 
@@ -102,10 +121,11 @@ def _worker_env(environ=None) -> dict[str, str]:
     source_env = os.environ if environ is None else environ
     if os.name != "nt":
         return {"PATH": os.defpath, "LANG": "C.UTF-8"}
+    folded = {k.upper(): v for k, v in source_env.items()}
     env = {"PATH": os.defpath, "PYTHONUTF8": "1"}
     for key in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP"):
-        if key in source_env:
-            env[key] = source_env[key]
+        if key in folded:
+            env[key] = folded[key]
     return env
 
 
@@ -117,8 +137,9 @@ def _worker_command() -> list[str]:
     needed. Other frozen layouts fail closed rather than guessing an executor.
     """
     if getattr(sys, "frozen", False):
+        exe_name = "spellcursor-extension-worker.exe" if os.name == "nt" else "spellcursor-extension-worker"
         worker = (Path(sys.executable).resolve().parent.parent /
-                  "spellcursor-extension-worker" / "spellcursor-extension-worker")
+                  "spellcursor-extension-worker" / exe_name)
         if not worker.is_file() or not os.access(worker, os.X_OK):
             raise RuntimeError(
                 "Trusted Python runner unavailable in frozen builds without "
@@ -152,7 +173,9 @@ def _invoke(payload: bytes, timeout: float, cancelled=None) -> tuple[str, bytes]
         popen_kwargs["start_new_session"] = True
     elif hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    with tempfile.TemporaryFile() as input_file, tempfile.TemporaryDirectory(prefix="spellcursor-python-") as workdir:
+    with tempfile.TemporaryFile() as input_file, tempfile.TemporaryDirectory(
+        prefix="spellcursor-python-", ignore_cleanup_errors=True
+    ) as workdir:
         input_file.write(payload)
         input_file.seek(0)
         process = subprocess.Popen(
@@ -226,14 +249,17 @@ def _invoke(payload: bytes, timeout: float, cancelled=None) -> tuple[str, bytes]
         finally:
             stop.set()
             _kill_group(process)
-            process.wait()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+            t_out.join(timeout=0.3)
+            t_err.join(timeout=0.3)
             for stream in (process.stdout, process.stderr):
                 try:
                     stream.close()
                 except OSError:
                     pass
-            t_out.join(timeout=0.2)
-            t_err.join(timeout=0.2)
 
 
 def run_extension(
@@ -356,7 +382,10 @@ def main(argv: list[str] | None = None) -> int:
             return None
 
     def selected_text() -> str:
-        return _read_regular_file(args.selection_file, MAX_SELECTION_BYTES, "Selected text input").decode("utf-8")
+        raw = _read_regular_file(args.selection_file, MAX_SELECTION_BYTES, "Selected text input")
+        if len(raw) > MAX_SELECTION_BYTES:
+            return "x" * (MAX_SELECTION_BYTES + 1)
+        return raw.decode("utf-8")
 
     try:
         result = run_extension(args.source, approve=approve,

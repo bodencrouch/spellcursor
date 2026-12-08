@@ -82,6 +82,7 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None, include_en
     from spellcursor_sdk.registry import discover_addon_manifests
     from spellcursor.extensions.catalog import (
         BUILTIN_ACTION_IDS,
+        MAX_EXTENSION_ENTRIES,
         MAX_TOTAL_EXTENSION_ACTIONS,
         ExtensionCatalog,
         ExtensionDiagnostic,
@@ -90,17 +91,28 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None, include_en
         discover_extensions,
     )
 
-    shipped = discover_extensions(Path(spellcursor_extensions.__file__).parent / 'bundled',
-                                  app_id=app_id, platform=platform)
-    installed = discover_extensions(user_data_dir, app_id=app_id, platform=platform)
+    shipped = discover_extensions(
+        Path(spellcursor_extensions.__file__).parent / 'bundled',
+        app_id=app_id,
+        platform=platform,
+        allow_reserved_namespace=True,
+    )
+    installed = discover_extensions(
+        user_data_dir,
+        app_id=app_id,
+        platform=platform,
+        allow_reserved_namespace=False,
+    )
     reserved = set(RESERVED_PACKAGE_IDS) | {package.id for package in shipped.packages}
     package_ids = set(reserved)
     action_ids = set(BUILTIN_ACTION_IDS) | set(RESERVED_ACTION_IDS)
     action_ids.update(action.id for package in shipped.packages for action in package.actions)
     diagnostics = list(shipped.diagnostics + installed.diagnostics)
     packages = list(shipped.packages)
-    provider_keys = {package.message_provider.key for package in shipped.packages
-                     if package.message_provider is not None}
+    provider_keys = set(load_bundled_message_adapters().keys()) | {
+        package.message_provider.key for package in shipped.packages
+        if package.message_provider is not None
+    }
     contributed_actions = 0
 
     for package in installed.packages:
@@ -117,9 +129,27 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None, include_en
         )
 
     if include_entry_points:
-        for ref in discover_addon_manifests():
+        try:
+            refs = discover_addon_manifests()
+        except Exception as error:
+            diagnostics.append(ExtensionDiagnostic(
+                Path(user_data_dir),
+                f'could not inspect spellcursor.addons entry points: {error}',
+            ))
+            refs = ()
+        if len(refs) > MAX_EXTENSION_ENTRIES:
+            diagnostics.append(ExtensionDiagnostic(
+                Path(user_data_dir),
+                f'entry point scan is limited to {MAX_EXTENSION_ENTRIES} package entries',
+            ))
+            refs = refs[:MAX_EXTENSION_ENTRIES]
+        for ref in refs:
             try:
-                package = _read_manifest_file(ref.path, match_directory_name=False)
+                package = _read_manifest_file(
+                    ref.path,
+                    match_directory_name=False,
+                    allow_reserved_namespace=True,
+                )
             except (ManifestError, OSError, ValueError, TypeError) as error:
                 diagnostics.append(ExtensionDiagnostic(ref.path.parent, str(error), ref.name))
                 continue

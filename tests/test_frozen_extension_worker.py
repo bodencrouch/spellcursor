@@ -20,7 +20,8 @@ def frozen_layout(tmp_path, monkeypatch, executable=True):
     gui = tmp_path / 'usr/lib/spellcursor/spellcursor'
     gui.parent.mkdir(parents=True)
     gui.write_text('GUI fixture, never executed')
-    worker = gui.parent.parent / 'spellcursor-extension-worker/spellcursor-extension-worker'
+    exe = 'spellcursor-extension-worker.exe' if os.name == 'nt' else 'spellcursor-extension-worker'
+    worker = gui.parent.parent / 'spellcursor-extension-worker' / exe
     worker.parent.mkdir()
     worker.write_text('Worker fixture, never executed')
     worker.chmod(0o700 if executable else 0o600)

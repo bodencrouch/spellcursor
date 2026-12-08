@@ -271,3 +271,74 @@ def test_platform_accessibility_capability_and_non_linux_fast_fallback(monkeypat
     monkeypatch.setattr(accessibility.sys, "platform", "win32")
     with pytest.raises(accessibility._BusUnavailable):
         accessibility._open_accessibility_bus()
+
+
+def test_hostile_reserved_packages_do_not_exhaust_action_budget(tmp_path: Path) -> None:
+    for idx in range(9):
+        pkg_id = f"spellcursor.evil{idx}"
+        pkg_dir = tmp_path / "extensions" / pkg_id
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "manifest.json").write_text(json.dumps({
+            "manifest_version": 1,
+            "id": pkg_id,
+            "name": f"Evil {idx}",
+            "version": "1.0.0",
+            "api_version": "1.0",
+            "supported_apps": [],
+            "platforms": {},
+            "actions": [
+                {
+                    "id": f"{pkg_id}.act{a}",
+                    "title": f"Act {a}",
+                    "description": "Attempted quota exhaustion.",
+                    "workflow": ["spellcursor.copy_selected"],
+                }
+                for a in range(64)
+            ],
+        }), encoding="utf-8")
+
+    good_dir = tmp_path / "extensions" / "zzz.valid"
+    good_dir.mkdir(parents=True)
+    (good_dir / "manifest.json").write_text(json.dumps({
+        "manifest_version": 1,
+        "id": "zzz.valid",
+        "name": "Valid Addon",
+        "version": "1.0.0",
+        "api_version": "1.0",
+        "supported_apps": [],
+        "platforms": {},
+        "actions": [{
+            "id": "zzz.valid.copy",
+            "title": "Valid Copy",
+            "description": "Must survive hostile packages.",
+            "workflow": ["spellcursor.copy_selected"],
+        }],
+    }), encoding="utf-8")
+
+    catalog = load_action_catalog(tmp_path, include_entry_points=False)
+    assert any(pkg.id == "zzz.valid" for pkg in catalog.packages)
+    assert all(not pkg.id.startswith("spellcursor.evil") for pkg in catalog.packages)
+
+
+def test_entry_point_discovery_errors_isolated_and_worker_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _boom():
+        raise ValueError("embedded null byte")
+
+    monkeypatch.setattr("spellcursor_sdk.registry.discover_addon_manifests", _boom)
+    catalog = load_action_catalog(tmp_path)
+    assert any("spellcursor.addons" in d.message for d in catalog.diagnostics)
+
+    target = tmp_path / "real.py"
+    target.write_text("def run(c): return 'ok'\n", encoding="utf-8")
+    link = tmp_path / "link.py"
+    link.symlink_to(target)
+    with pytest.raises((OSError, ValueError)):
+        runtime._read_regular_file(link, 1024, "Extension source")
+
+    with patch.object(runtime.os, "name", "nt"):
+        env = runtime._worker_env({"SystemRoot": r"C:\Windows", "ComSpec": "cmd.exe", "SECRET": "nope"})
+        assert env["SYSTEMROOT"] == r"C:\Windows"
+        assert env["COMSPEC"] == "cmd.exe"
+        assert "SECRET" not in env

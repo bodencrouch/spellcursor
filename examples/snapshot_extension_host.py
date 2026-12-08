@@ -83,8 +83,9 @@ class SnapshotExtensionHost(QWidget):
             return
         try:
             # Snapshot a bounded regular file before invoking any image decoder.
-            # O_NONBLOCK prevents a named pipe from hanging before fstat rejects it.
-            descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            # O_NONBLOCK prevents a named pipe from hanging before fstat rejects it on POSIX.
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            descriptor = os.open(path, flags)
             with os.fdopen(descriptor, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError("image must be a regular file")

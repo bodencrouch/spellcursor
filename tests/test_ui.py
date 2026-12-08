@@ -1,5 +1,6 @@
 """Synthetic pixels only: native event, clipboard and ownership regression checks."""
 import os
+import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from qtpy.QtCore import QObject, QPoint, Qt, Signal
@@ -91,7 +92,10 @@ def test_controller_native_controls_are_named_focusable_and_keyboard_operable():
     click(window, "Open snapshot")
     assert window.review.tabs.currentIndex() == 0
     click(window, "Capture screen")
-    QTest.qWait(220)
+    deadline = time.monotonic() + 2.0
+    while window.capture.calls < 1 and time.monotonic() < deadline:
+        APP.processEvents()
+        time.sleep(0.01)
     assert window.capture.calls == 1
     window.capture.cancelled.emit()
     dispose(window)

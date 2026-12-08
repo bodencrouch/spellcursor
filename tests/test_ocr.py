@@ -33,7 +33,8 @@ def test_tsv_is_conservative_groups_lines_preserves_tabs_and_offsets() -> None:
 
 
 def test_missing_tesseract_has_useful_error(monkeypatch) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    import spellcursor.ocr as ocr_module
+    monkeypatch.setattr(ocr_module, "find_tesseract", lambda *_args, **_kwargs: None)
     service = TesseractOcr()
     errors = []
     service.failed.connect(lambda generation, message: errors.append((generation, message)))

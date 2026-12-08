@@ -33,7 +33,7 @@ Spellcursor integrates with or (in packaged builds) bundles third-party open-sou
 6. python-xlib (optional linux-window extra)
    License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
 
-7. spellcursor-sdk (optional sdk extra)
+7. spellcursor-sdk
    License: MIT License
 
 8. PyInstaller (used to build standalone AppImage artifacts)

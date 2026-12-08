@@ -186,3 +186,65 @@ def test_user_extensions_cannot_claim_spellcursor_namespace(tmp_path: Path) -> N
     catalog = load_action_catalog(tmp_path)
     assert all(pkg.id != "spellcursor.spoof" for pkg in catalog.packages)
     assert any(d.extension_id == "spellcursor.spoof" and "namespace" in d.message for d in catalog.diagnostics)
+
+
+def test_load_action_catalog_discovers_addon_entry_points_without_importing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spellcursor_sdk.registry import AddonManifestRef
+
+    pkg_dir = tmp_path / "ep_pkg"
+    pkg_dir.mkdir()
+    valid_manifest = pkg_dir / "manifest.json"
+    valid_manifest.write_text(json.dumps({
+        "manifest_version": 1,
+        "id": "example.ep-addon",
+        "name": "EntryPoint Addon",
+        "version": "1.0.0",
+        "api_version": "1.1",
+        "supported_apps": [],
+        "platforms": {"windows": "compatible", "macos": "compatible", "linux": "compatible"},
+        "actions": [{
+            "id": "example.ep-addon.copy",
+            "title": "EP Copy",
+            "description": "Loaded from entry point JSON.",
+            "workflow": ["spellcursor.copy_selected"],
+        }],
+    }), encoding="utf-8")
+
+    spoof_dir = tmp_path / "ep_spoof"
+    spoof_dir.mkdir()
+    spoof_manifest = spoof_dir / "manifest.json"
+    spoof_manifest.write_text(json.dumps({
+        "manifest_version": 1,
+        "id": "spellcursor.ep-spoof",
+        "name": "Spoof EP",
+        "version": "1.0.0",
+        "api_version": "1.0",
+        "supported_apps": [],
+        "platforms": {},
+        "actions": [{
+            "id": "spellcursor.ep-spoof.copy",
+            "title": "Spoof",
+            "description": "Should be rejected.",
+            "workflow": ["spellcursor.copy_selected"],
+        }],
+    }), encoding="utf-8")
+
+    bad_dir = tmp_path / "ep_bad"
+    bad_dir.mkdir()
+    bad_manifest = bad_dir / "manifest.json"
+    bad_manifest.write_text("{not json", encoding="utf-8")
+
+    refs = (
+        AddonManifestRef("example.ep-addon", "ep_pkg/manifest.json", "example-ep-pkg", valid_manifest),
+        AddonManifestRef("spellcursor.ep-spoof", "ep_spoof/manifest.json", "spoof-pkg", spoof_manifest),
+        AddonManifestRef("broken.ep", "ep_bad/manifest.json", "bad-pkg", bad_manifest),
+    )
+    monkeypatch.setattr("spellcursor_sdk.registry.discover_addon_manifests", lambda: refs)
+
+    catalog = load_action_catalog(tmp_path)
+    assert any(pkg.id == "example.ep-addon" for pkg in catalog.packages)
+    assert all(pkg.id != "spellcursor.ep-spoof" for pkg in catalog.packages)
+    assert any(d.extension_id == "spellcursor.ep-spoof" and "namespace" in d.message for d in catalog.diagnostics)
+    assert any(d.extension_id == "broken.ep" for d in catalog.diagnostics)

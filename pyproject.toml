@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Desktop Environment",
     "Topic :: Utilities",
 ]
-dependencies = ["qtpy>=2.4"]
+dependencies = ["qtpy>=2.4", "spellcursor-sdk>=0.2.0"]
 
 [project.urls]
 Homepage = "https://github.com/bodencrouch/spellcursor"
@@ -29,7 +29,6 @@ Issues = "https://github.com/bodencrouch/spellcursor/issues"
 Security = "https://github.com/bodencrouch/spellcursor/security"
 
 [project.optional-dependencies]
-sdk = ["spellcursor-sdk>=0.1.0"]
 linux-window = ["python-xlib>=0.33,<0.34; sys_platform == 'linux'"]
 pyside6 = ["PySide6>=6.8"]
 pyqt6 = ["PyQt6>=6.6"]

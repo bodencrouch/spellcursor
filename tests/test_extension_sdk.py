@@ -1,4 +1,4 @@
-"""Dependency-free checks: PYTHONPATH=src python -m unittest discover -s tests."""
+"""SDK and host manifest parity checks."""
 
 import json
 import tempfile
@@ -7,26 +7,44 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from spellcursor.extension_sdk import (
-    Action, Manifest, ManifestError, OPERATION_CAPABILITIES,
-    describe_workflow, validate_manifest,
+from spellcursor_sdk import (
+    AddonAction,
+    AddonManifest,
+    BUILTIN_ACTION_IDS as SDK_BUILTIN_ACTION_IDS,
+    ManifestError,
+    OPERATION_CAPABILITIES,
+    describe_workflow,
+    validate_addon_manifest,
 )
 from spellcursor.extensions import (
-    BUILTIN_ACTION_IDS, MAX_MANIFEST_BYTES, discover_extensions,
+    BUILTIN_ACTION_IDS,
+    MAX_MANIFEST_BYTES,
+    discover_extensions,
 )
 
 
 def example():
-    return Manifest(
-        id="example.review-tools", name="Review tools", version="1.0.0",
+    return AddonManifest(
+        id="example.review-tools",
+        name="Review tools",
+        version="1.0.0",
         supported_apps=("example-chat",),
-        actions=(Action("example.review-tools.review", "Review selection",
-                        "Copy selection and open notes.",
-                        ("spellcursor.copy_selected", "spellcursor.message.notes"), "Ctrl+Alt+R"),),
+        actions=(
+            AddonAction(
+                id="example.review-tools.review",
+                title="Review selection",
+                description="Copy selection and open notes.",
+                workflow=("spellcursor.copy_selected", "spellcursor.message.notes"),
+                default_shortcut="Ctrl+Alt+R",
+            ),
+        ),
     )
 
 
 class ManifestTests(unittest.TestCase):
+    def test_sdk_and_host_share_exact_builtin_allowlist(self):
+        self.assertEqual(SDK_BUILTIN_ACTION_IDS, BUILTIN_ACTION_IDS)
+
     def test_round_trip_through_unchanged_native_discovery(self):
         manifest = example()
         with tempfile.TemporaryDirectory() as root:
@@ -79,7 +97,7 @@ class ManifestTests(unittest.TestCase):
                 data = example().to_dict()
                 data[key] = value
                 with self.assertRaises(ManifestError):
-                    validate_manifest(json.dumps(data))
+                    validate_addon_manifest(json.dumps(data))
 
     def test_reject_bad_actions_and_workflows(self):
         cases = (
@@ -95,34 +113,34 @@ class ManifestTests(unittest.TestCase):
                 data = example().to_dict()
                 data["actions"][0][key] = value
                 with self.assertRaises(ManifestError):
-                    validate_manifest(json.dumps(data))
+                    validate_addon_manifest(json.dumps(data))
 
     def test_action_count_and_duplicate_ids(self):
         data = example().to_dict()
         for count in (2, 65):
             data["actions"] = [example().to_dict()["actions"][0]] * count
             with self.assertRaises(ManifestError):
-                validate_manifest(json.dumps(data))
+                validate_addon_manifest(json.dumps(data))
 
-    def test_duplicate_json_keys_are_rejected_by_native_validator(self):
+    def test_duplicate_json_keys_are_rejected_by_validator(self):
         raw = example().to_json()
         raw = raw.replace('"manifest_version": 1', '"manifest_version": 1, "manifest_version": 1')
         with self.assertRaisesRegex(ManifestError, "duplicate JSON key"):
-            validate_manifest(raw)
+            validate_addon_manifest(raw)
 
     def test_invalid_json_unicode_and_size(self):
         for raw in (None, b"{}", "[]", "null", "{", "\ud800",
                     " " * (MAX_MANIFEST_BYTES + 1), "[" * 2000):
             with self.subTest(raw_type=type(raw)):
                 with self.assertRaises(ManifestError):
-                    validate_manifest(raw)
+                    validate_addon_manifest(raw)
 
     def test_limits_apply_to_utf8_bytes(self):
         raw = example().to_json().rstrip() + " " * MAX_MANIFEST_BYTES
         with self.assertRaises(ManifestError):
-            validate_manifest(raw)
+            validate_addon_manifest(raw)
         # Multibyte text fits the byte cap in a normal valid manifest.
-        validate_manifest(replace(example(), name="Révision 📝").to_json())
+        validate_addon_manifest(replace(example(), name="Révision 📝").to_json())
 
     def test_no_paths_created_for_invalid_identifier(self):
         data = example().to_dict()
@@ -132,7 +150,7 @@ class ManifestTests(unittest.TestCase):
             before = sorted(sandbox.iterdir())
             with patch("tempfile.TemporaryDirectory") as temporary:
                 with self.assertRaises(ManifestError):
-                    validate_manifest(json.dumps(data))
+                    validate_addon_manifest(json.dumps(data))
                 temporary.assert_not_called()
             self.assertEqual(sorted(sandbox.iterdir()), before)
         finally:

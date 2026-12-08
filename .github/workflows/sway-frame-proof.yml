@@ -30,6 +30,7 @@ jobs:
           meson setup "$RUNNER_TEMP/portal-wlr-build" "$RUNNER_TEMP/portal-wlr-source" -Dman-pages=disabled -Dsystemd=disabled
           ninja -C "$RUNNER_TEMP/portal-wlr-build"
           python3 -m venv .venv
+          .venv/bin/pip install "git+https://github.com/bodencrouch/spellcursor-sdk.git@main"
           .venv/bin/pip install -e '.[pyside6]'
           mkdir -p frame-evidence
           dpkg-query -W sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire > frame-evidence/packages.txt

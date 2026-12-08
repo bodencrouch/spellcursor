@@ -57,6 +57,7 @@ jobs:
             ls -l /dev/dri >runtime-evidence/software-drm.txt
           fi
           python3 -m venv .venv
+          .venv/bin/pip install "git+https://github.com/bodencrouch/spellcursor-sdk.git@main"
           .venv/bin/pip install -e '.[pyside6]' build
           mkdir -p runtime-evidence
           dpkg-query -W kwin-wayland kwin-common libdrm2 libgbm1 xdg-desktop-portal xdg-desktop-portal-kde pipewire > runtime-evidence/packages.txt

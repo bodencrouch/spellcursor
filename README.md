@@ -1,18 +1,20 @@
 # Spellcursor
 
-Spellcursor is a read-only local desktop cursor overlay utility for Linux written in Python and Qt. It provides a floating handle and region selection surface for inspecting visible accessibility elements, reviewing frozen screen captures with local OCR, keeping local notes, and running opt-in local extensions. Spellcursor contains **no** OS pointer/keyboard input injection and bundles **no** third-party application adapters.
+Spellcursor is a read-only local desktop cursor overlay utility written in Python and Qt for Linux (KDE Plasma, GNOME, Sway/wlroots, and X11), macOS, and Windows. It provides a floating handle and region selection surface for inspecting visible accessibility elements, reviewing frozen screen captures with local OCR, keeping local notes, and running opt-in local extensions. Spellcursor contains **no** OS pointer/keyboard input injection and bundles **no** third-party application adapters.
 
 ## Requirements
 
 - Python 3.11+
 - `qtpy` with `PySide6` (recommended; LGPL-3.0) or optional `PyQt6` / `PyQt5` (GPL-3.0)
-- Optional: `tesseract` (with English traineddata) for local OCR, `PyGObject` (AT-SPI), `python-xlib`, `spellcursor-sdk`
+- `spellcursor-sdk>=0.2.0` (`https://github.com/bodencrouch/spellcursor-sdk`)
+- Optional: `tesseract` (with English traineddata) for local OCR, `PyGObject` (Linux AT-SPI2 accessibility tree inspection), `python-xlib` (Linux X11 live window tracking)
 
-Note on display servers: On Wayland sessions, `spellcursor` defaults to XWayland (`QT_QPA_PLATFORM=xcb`) for overlay positioning unless launched with `--accessibility`.
+Note on display servers: On KDE Plasma Wayland sessions with XWayland (`DISPLAY`), `spellcursor` defaults to `QT_QPA_PLATFORM=xcb` for overlay positioning unless launched with `--accessibility` or an explicit `QT_QPA_PLATFORM`. GNOME Wayland, Sway/wlroots, macOS, and Windows use their native Qt platform plugins.
 
 ## Install and Run
 
 ```sh
+pip install "git+https://github.com/bodencrouch/spellcursor-sdk.git"
 pip install -e '.[pyside6]'
 ./scripts/run-spellcursor
 ```
@@ -27,8 +29,8 @@ Accessibility message capture is paused by default and requires an explicitly in
 
 ## Extensions
 
-- **App-Agnostic Bundled Modules:** Spellcursor includes only app-agnostic bundled modules (`spellcursor.accessibility` and the opt-in `selected_text` action) under `spellcursor_extensions`.
-- **Independent Community Extensions:** Spellcursor supports independent third-party extensions built against the standalone open protocol SDK ([`bodencrouch/spellcursor-sdk`](https://github.com/bodencrouch/spellcursor-sdk)). Third-party planner packages are discovered via standard Python entry points (`spellcursor.planners`) without executing code until explicitly loaded (`allowed_distributions` allowlist supported), and user declarative manifests may be placed locally under `<AppLocalDataLocation>/extensions`.
+- **App-Agnostic Bundled Modules:** Spellcursor includes only app-agnostic bundled modules (`spellcursor.accessibility` and the host-internal `selected_text` action) under `spellcursor_extensions`.
+- **Independent Community Extensions:** Spellcursor supports independent declarative JSON extensions built against the standalone open protocol SDK ([`bodencrouch/spellcursor-sdk`](https://github.com/bodencrouch/spellcursor-sdk)). Manifests and optional declarative `message_provider` blocks are validated against the SDK's `BUILTIN_ACTION_IDS` and `1.x` protocol schema without importing third-party Python code, whether placed locally under `<AppLocalDataLocation>/extensions/<id>/manifest.json` or packaged via `spellcursor.addons` entry points (`<package>/manifest.json`). User extensions cannot claim the `spellcursor.*` namespace.
 
 ## Non-Affiliation & Intended Use
 

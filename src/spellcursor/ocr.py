@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
+from typing import Mapping
 
 from qtpy.QtCore import QCoreApplication, QObject, QProcess, QTimer, Signal
 from qtpy.QtGui import QImage
@@ -13,6 +16,36 @@ from .model import PixelRect, RecognizedRow
 
 
 _RETIRED_READERS = set()
+
+
+def find_tesseract(platform: str | None = None, env: Mapping[str, str] | None = None) -> str | None:
+    """Locate the Tesseract executable across Linux, macOS, and Windows."""
+    platform = sys.platform if platform is None else platform
+    environ = os.environ if env is None else env
+    override = environ.get("SPELLCURSOR_TESSERACT", "").strip()
+    if override and Path(override).is_file():
+        return override
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    candidates: list[Path] = []
+    if platform == "darwin":
+        candidates.extend((
+            Path("/opt/homebrew/bin/tesseract"),
+            Path("/usr/local/bin/tesseract"),
+        ))
+    elif platform == "win32":
+        local_app = environ.get("LOCALAPPDATA", "")
+        candidates.extend((
+            Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+            Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+        ))
+        if local_app:
+            candidates.append(Path(local_app) / "Programs" / "Tesseract-OCR" / "tesseract.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 class TesseractOcr(QObject):
@@ -35,7 +68,7 @@ class TesseractOcr(QObject):
         if self._retired:
             return
         self.cancel()
-        executable = shutil.which("tesseract")
+        executable = find_tesseract()
         if executable is None:
             self.failed.emit(generation, "Text recognition unavailable: Tesseract was not found in PATH")
             return

@@ -146,7 +146,7 @@ class CaptureSessionTests(unittest.TestCase):
         self.assertIn("dialog may need closing", self.session.message)
 
     def test_unsupported_platform_never_calls_factory(self):
-        for platform in ("win32", "darwin", "unknown"):
+        for platform in ("unknown", "plan9"):
             session = CaptureSession(lambda _: self.fail("must not create backend"), lambda _: None, platform_capability(platform))
             self.assertFalse(session.request(user_initiated=True))
             self.assertEqual(session.state, "unavailable")
@@ -196,9 +196,14 @@ class FakePortal:
     instances = []
     def __init__(self, parent=None):
         self.image_ready, self.cancelled, self.failed = Signal(), Signal(), Signal()
+        self.cleanup_finished = Signal()
         self.calls = []
         self.deleted = False
         self.instances.append(self)
+        orig_img, orig_can, orig_fail = self.image_ready.emit, self.cancelled.emit, self.failed.emit
+        self.image_ready.emit = lambda *a: (orig_img(*a), self.cleanup_finished.emit())
+        self.cancelled.emit = lambda *a: (orig_can(*a), self.cleanup_finished.emit())
+        self.failed.emit = lambda *a: (orig_fail(*a), self.cleanup_finished.emit())
     def capture(self, parent_window):
         self.calls.append(parent_window)
     def cancel(self):
@@ -241,7 +246,8 @@ class PortalAdapterTests(unittest.TestCase):
     def test_cancel_releases_and_ignores_late_image(self):
         self.operation.start()
         portal = self.operation._capture
-        self.operation.cancel()
+        with self.assertRaisesRegex(RuntimeError, "dialog may need closing"):
+            self.operation.cancel()
         portal.image_ready.emit(object())
         self.assertEqual(self.results, [("cancelled", None)])
         self.assertTrue(portal.deleted)

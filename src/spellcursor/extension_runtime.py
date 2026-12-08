@@ -12,12 +12,12 @@ import hashlib
 import json
 import math
 import os
-import selectors
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,9 +74,39 @@ class RunResult:
 
 def _kill_group(process: subprocess.Popen) -> None:
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
+        if os.name == "posix" and hasattr(os, "killpg"):
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except OSError:
         pass
+
+
+def _read_regular_file(path: str | Path, max_bytes: int, label: str) -> bytes:
+    """Safely open and bound-read a regular file across POSIX and Windows."""
+    if hasattr(os, "O_NONBLOCK"):
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError(f"{label} must be a regular file")
+            return stream.read(max_bytes + 1)
+    file_stat = os.stat(path)
+    if not stat.S_ISREG(file_stat.st_mode):
+        raise ValueError(f"{label} must be a regular file")
+    with open(path, "rb") as stream:
+        return stream.read(max_bytes + 1)
+
+
+def _worker_env(environ=None) -> dict[str, str]:
+    """Minimal isolated environment preserving OS runtime variables cleanly."""
+    source_env = os.environ if environ is None else environ
+    if os.name != "nt":
+        return {"PATH": os.defpath, "LANG": "C.UTF-8"}
+    env = {"PATH": os.defpath, "PYTHONUTF8": "1"}
+    for key in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP"):
+        if key in source_env:
+            env[key] = source_env[key]
+    return env
 
 
 def _worker_command() -> list[str]:
@@ -94,16 +124,14 @@ def _worker_command() -> list[str]:
                 "Trusted Python runner unavailable in frozen builds without "
                 "the bundled spellcursor-extension-worker executable")
         return [str(worker)]
-    worker = Path(__file__).with_name("_extension_worker.py")
-    if not worker.is_file():
+    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_extension_worker.py")
+    if not os.path.isfile(worker):
         raise RuntimeError("Trusted Python worker source is missing")
-    return [sys.executable, "-I", "-S", str(worker)]
+    return [sys.executable, "-I", "-S", worker]
 
 
 def runtime_available() -> bool:
     """Non-executing availability check; not consent or a sandbox guarantee."""
-    if os.name != "posix":
-        return False
     try:
         _worker_command()
     except (OSError, RuntimeError):
@@ -112,69 +140,100 @@ def runtime_available() -> bool:
 
 
 def _invoke(payload: bytes, timeout: float, cancelled=None) -> tuple[str, bytes]:
-    """Bound pipe reads and wall time on POSIX, including inherited child pipes.
+    """Bound pipe reads and wall time across POSIX and Windows hosts.
 
     Group cleanup is best effort: arbitrary code can escape the process group.
     No memory limit, filesystem/network isolation or adversarial containment is
     promised. This is a trusted-code failure boundary only.
     """
     command = _worker_command()
+    popen_kwargs: dict[str, object] = {}
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    elif hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     with tempfile.TemporaryFile() as input_file, tempfile.TemporaryDirectory(prefix="spellcursor-python-") as workdir:
         input_file.write(payload)
         input_file.seek(0)
         process = subprocess.Popen(
             command,
             stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True,
-            cwd=workdir, env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+            cwd=workdir, env=_worker_env(),
+            **popen_kwargs,
         )
+        assert process.stdout is not None and process.stderr is not None
         output = bytearray()
-        total = 0
+        state = {"total": 0, "overflow": False, "open_pipes": 2}
+        lock = threading.Lock()
+        done = threading.Event()
+        stop = threading.Event()
+
+        def _drain(pipe, capture_stdout: bool) -> None:
+            try:
+                while not stop.is_set():
+                    chunk = os.read(pipe.fileno(), 4096)
+                    if not chunk:
+                        break
+                    with lock:
+                        state["total"] += len(chunk)
+                        if state["total"] > MAX_PROCESS_OUTPUT_BYTES:
+                            state["overflow"] = True
+                            done.set()
+                            return
+                        if capture_stdout:
+                            output.extend(chunk)
+            except OSError:
+                pass
+            finally:
+                with lock:
+                    state["open_pipes"] -= 1
+                    if state["open_pipes"] <= 0:
+                        done.set()
+
+        t_out = threading.Thread(target=_drain, args=(process.stdout, True), daemon=True)
+        t_err = threading.Thread(target=_drain, args=(process.stderr, False), daemon=True)
+        t_out.start()
+        t_err.start()
+
         deadline = time.monotonic() + timeout
         try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ, "stdout")
-                selector.register(process.stderr, selectors.EVENT_READ, "stderr")
-                while selector.get_map():
-                    if cancelled is not None and cancelled():
-                        return "cancelled", b""
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return "timeout", b""
-                    ready = selector.select(min(remaining, 0.05) if cancelled is not None else remaining)
-                    if not ready:
-                        continue
-                    for key, _ in ready:
-                        chunk = os.read(key.fileobj.fileno(), 4096)
-                        if not chunk:
-                            selector.unregister(key.fileobj)
-                            continue
-                        total += len(chunk)
-                        if total > MAX_PROCESS_OUTPUT_BYTES:
-                            return "output_limit", b""
-                        if key.data == "stdout":
-                            output.extend(chunk)
+            while not done.is_set():
+                if cancelled is not None and cancelled():
+                    return "cancelled", b""
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return "timeout", b""
-                while process.poll() is None:
-                    if cancelled is not None and cancelled():
-                        return "cancelled", b""
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return "timeout", b""
-                    try:
-                        process.wait(timeout=min(remaining, 0.05))
-                    except subprocess.TimeoutExpired:
-                        pass
-                if process.returncode != 0:
-                    return "error", b""
-                return "ok", bytes(output)
+                done.wait(min(remaining, 0.02))
+            with lock:
+                if state["overflow"]:
+                    return "output_limit", b""
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "timeout", b""
+            while process.poll() is None:
+                if cancelled is not None and cancelled():
+                    return "cancelled", b""
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "timeout", b""
+                try:
+                    process.wait(timeout=min(remaining, 0.02))
+                except subprocess.TimeoutExpired:
+                    pass
+            if process.returncode != 0:
+                return "error", b""
+            return "ok", bytes(output)
         finally:
+            stop.set()
             _kill_group(process)
             process.wait()
-            process.stdout.close()
-            process.stderr.close()
+            for stream in (process.stdout, process.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            t_out.join(timeout=0.2)
+            t_err.join(timeout=0.2)
 
 
 def run_extension(
@@ -198,8 +257,6 @@ def run_extension(
     best-effort process-group cleanup; it cannot roll back code side effects or
     contain trusted code that escapes its group.
     """
-    if os.name != "posix":
-        raise RuntimeError("Trusted Python runner currently supports POSIX hosts only")
     _worker_command()  # Fail before asking for approval or requesting selected data.
     if (type(timeout) not in (int, float) or not math.isfinite(timeout)
             or not 0 < timeout <= 60):
@@ -213,13 +270,7 @@ def run_extension(
         raise TypeError("Cancellation must be a callable or None")
     if not callable(approve):
         raise TypeError("An explicit approval callback is required")
-    # Nonblocking open plus fstat rejects FIFOs/devices without hanging before
-    # consent. Read bytes once: changes during approval never alter executed code.
-    descriptor = os.open(source_path, os.O_RDONLY | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as source_file:
-        if not stat.S_ISREG(os.fstat(source_file.fileno()).st_mode):
-            raise ValueError("Extension source must be a regular file")
-        raw = source_file.read(MAX_SOURCE_BYTES + 1)
+    raw = _read_regular_file(source_path, MAX_SOURCE_BYTES, "Extension source")
     if len(raw) > MAX_SOURCE_BYTES:
         raise ValueError("Extension source exceeds 64 KiB")
     source = raw.decode("utf-8")
@@ -305,11 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             return None
 
     def selected_text() -> str:
-        descriptor = os.open(args.selection_file, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError("Selected text input must be a regular file")
-            return stream.read(MAX_SELECTION_BYTES + 1).decode("utf-8")
+        return _read_regular_file(args.selection_file, MAX_SELECTION_BYTES, "Selected text input").decode("utf-8")
 
     try:
         result = run_extension(args.source, approve=approve,

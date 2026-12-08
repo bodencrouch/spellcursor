@@ -30,6 +30,18 @@ def platform_capability(platform: str | None = None) -> CaptureCapability:
             "desktop Screenshot portal; permission and returned scope are determined "
             "by the portal. No continuous capture or desktop mapping.",
         )
+    if platform == "darwin":
+        return CaptureCapability(
+            "qt-screen", True, "screen-image",
+            "Explicit macOS screen snapshot via Qt. Requires macOS Screen Recording "
+            "permission. No continuous capture or desktop mapping.",
+        )
+    if platform == "win32":
+        return CaptureCapability(
+            "qt-screen", True, "screen-image",
+            "Explicit Windows screen snapshot via Qt. Captures the selected screen. "
+            "No continuous capture or desktop mapping.",
+        )
     return CaptureCapability(
         "unavailable", False, "none",
         "Native screen capture is not implemented on this platform. "
@@ -277,4 +289,81 @@ class X11ScreenshotOperation:
         if self._finished:
             return
         self._finished = True
+        self._result(outcome, value)
+
+
+def qt_screen_capability(platform: str | None = None) -> CaptureCapability:
+    """Universal Qt screen-grab eligibility for macOS, Windows, and compatible desktop sessions."""
+    platform = sys.platform if platform is None else platform
+    try:
+        from qtpy.QtGui import QGuiApplication
+        app = QGuiApplication.instance()
+        screens = list(app.screens()) if app is not None else []
+        eligible = app is not None and bool(screens)
+    except (ImportError, RuntimeError):
+        eligible = False
+    return CaptureCapability(
+        "qt-screen",
+        eligible,
+        "screen-image",
+        "Explicit single-frame screen snapshot through Qt for macOS, Windows, or X11. "
+        "No continuous capture or desktop coordinate mapping."
+        if eligible else "No active Qt display screen is available for screen snapshot capture.",
+    )
+
+
+class QtScreenSnapshotOperation:
+    """Cross-platform one-shot Qt screen snapshot (macOS, Windows, and X11)."""
+
+    def __init__(self, result: Result, *, screen_index: int = 0, delay_ms: int = 150):
+        self._result = result
+        self._screen_index = screen_index
+        self._delay_ms = delay_ms
+        self._started = False
+        self._finished = False
+        self._timer = None
+
+    def start(self) -> None:
+        if self._started or self._finished:
+            raise RuntimeError("Screenshot operations are single-use")
+        self._started = True
+        capability = qt_screen_capability()
+        if not capability.implemented:
+            self._finish("failed", capability.detail)
+            return
+        from qtpy.QtCore import QTimer
+        timer = self._timer = QTimer(singleShot=True, interval=self._delay_ms)
+        timer.timeout.connect(self._capture)
+        timer.start()
+
+    def _capture(self) -> None:
+        if self._finished:
+            return
+        from qtpy.QtGui import QGuiApplication
+        try:
+            screens = list(QGuiApplication.screens())
+            if not screens or not 0 <= self._screen_index < len(screens):
+                raise ValueError("Selected display screen is unavailable")
+            screen = screens[self._screen_index]
+            size = screen.size()
+            if size.width() <= 0 or size.height() <= 0 or size.width() * size.height() * screen.devicePixelRatio() ** 2 > 100_000_000:
+                raise ValueError("Screen exceeds the supported screenshot pixel limit")
+            image = screen.grabWindow(0).toImage()
+            if image.isNull():
+                raise ValueError("Qt returned an empty screen snapshot")
+            self._finish("image", image)
+        except (RuntimeError, ValueError) as error:
+            self._finish("failed", str(error))
+
+    def cancel(self) -> None:
+        self._finish("cancelled", None)
+
+    def _finish(self, outcome: str, value: Any) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        timer, self._timer = self._timer, None
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
         self._result(outcome, value)

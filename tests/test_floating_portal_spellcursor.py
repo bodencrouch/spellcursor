@@ -231,7 +231,7 @@ class FrozenIntegrationTests(unittest.TestCase):
             from qtpy.QtWidgets import QApplication
             from qtpy.QtGui import QImage
             from qtpy.QtCore import QEventLoop, QTimer
-            from floating_portal_spellcursor import FloatingPortalSpellcursor
+            from spellcursor.frozen_overlay import FloatingPortalSpellcursor
             from spellcursor.ocr import _RETIRED_READERS
             app = QApplication([])
             operations = []

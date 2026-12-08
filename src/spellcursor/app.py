@@ -7,7 +7,7 @@ import os
 import uuid
 import sqlite3
 from pathlib import Path
-from qtpy.QtCore import QByteArray, QBuffer, QIODevice, QMimeData, QStandardPaths, QTimer, Qt
+from qtpy.QtCore import QByteArray, QBuffer, QIODevice, QMimeData, QObject, QStandardPaths, QTimer, Qt, Signal
 from qtpy.QtGui import QFont, QImage, QPainter, QPixmap
 from qtpy.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QScrollArea,
@@ -206,6 +206,41 @@ class ReviewWindow(QWidget):
         self.splitter.setOrientation(Qt.Vertical if self.width() < 760 else Qt.Horizontal)
 
 
+class _QtScreenCaptureAdapter(QObject):
+    """Universal signal-based capture adapter for macOS and Windows."""
+
+    image_ready = Signal(QImage)
+    cancelled = Signal()
+    failed = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._op = None
+
+    def capture(self, _parent_window: str = "") -> None:
+        from .screen_capture import QtScreenSnapshotOperation
+        if self._op is not None:
+            return
+
+        def _done(outcome: str, value) -> None:
+            self._op = None
+            if outcome == "image" and value is not None:
+                self.image_ready.emit(value)
+            elif outcome == "cancelled":
+                self.cancelled.emit()
+            else:
+                self.failed.emit(str(value or "Screen capture failed"))
+
+        op = QtScreenSnapshotOperation(_done)
+        self._op = op
+        op.start()
+
+    def cancel(self) -> None:
+        op, self._op = self._op, None
+        if op is not None:
+            op.cancel()
+
+
 class SpellcursorController(QWidget):
     def __init__(self, capture=None, ocr=None, *, standalone=True, journal=None, owns_journal=False):
         super().__init__()
@@ -213,7 +248,12 @@ class SpellcursorController(QWidget):
         self.journal = journal
         self._owns_journal = owns_journal
         self.model = SpellcursorModel()
-        self.capture = capture or PortalCapture(parent=self)
+        if capture is not None:
+            self.capture = capture
+        elif sys.platform.startswith("linux"):
+            self.capture = PortalCapture(parent=self)
+        else:
+            self.capture = _QtScreenCaptureAdapter(parent=self)
         self.ocr = ocr or TesseractOcr(parent=self)
         self.capture_id = ""
         self.pinned = None
@@ -571,16 +611,20 @@ class SpellcursorController(QWidget):
 
 
 def self_test(application):
-    """Exercise bundled native capture dependencies, storage, selection and OCR."""
+    """Exercise bundled capture dependencies, storage, selection and OCR."""
     import json
     import tempfile
-    import gi
-    gi.require_version('Atspi', '2.0')
-    from gi.repository import Atspi
     from .desktop import DesktopSpellcursor
     from .journal import Journal
     from .notes import NoteEditor, export_notes, import_notes
-    assert Atspi.CoordType.SCREEN is not None
+    if sys.platform.startswith('linux'):
+        try:
+            import gi
+            gi.require_version('Atspi', '2.0')
+            from gi.repository import Atspi
+            assert Atspi.CoordType.SCREEN is not None
+        except ImportError:
+            pass
     with tempfile.TemporaryDirectory(prefix='spellcursor-diagnostic-') as temporary:
         journal = Journal(Path(temporary) / 'observations.sqlite3')
         surface = DesktopSpellcursor(journal=journal)
@@ -692,6 +736,27 @@ def self_test(application):
     return application.exec()
 
 
+def _configure_qt_platform(platform: str | None = None, env=None, argv=None) -> str | None:
+    """Use XWayland only on KDE Plasma Wayland when an X11 display is present.
+
+    GNOME Wayland, Sway/wlroots, macOS, and Windows keep their native Qt platform.
+    Existing QT_QPA_PLATFORM overrides are never overwritten.
+    """
+    platform = sys.platform if platform is None else platform
+    environ = os.environ if env is None else env
+    args = sys.argv if argv is None else argv
+    if not platform.startswith('linux'):
+        return None
+    if not environ.get('WAYLAND_DISPLAY') or not environ.get('DISPLAY'):
+        return None
+    desktop = environ.get('XDG_CURRENT_DESKTOP', '').lower()
+    if 'kde' not in desktop and 'plasma' not in desktop:
+        return None
+    if '--self-test' in args or '--accessibility' in args:
+        return None
+    return environ.setdefault('QT_QPA_PLATFORM', 'xcb')
+
+
 def main():
     if '--capture-worker' in sys.argv:
         from .accessibility import capture_worker
@@ -708,11 +773,7 @@ def main():
     if "--version" in sys.argv:
         print("Spellcursor 0.1.0")
         return 0
-    # KDE's XWayland surface supports explicit desktop positioning and input masks.
-    # Keep explicit platform overrides (including software/offscreen test runs).
-    if (os.environ.get('WAYLAND_DISPLAY') and '--self-test' not in sys.argv
-            and '--accessibility' not in sys.argv):
-        os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
+    _configure_qt_platform()
     application = QApplication.instance() or QApplication(sys.argv)
     application.setApplicationName("Spellcursor")
     apply_theme(application)

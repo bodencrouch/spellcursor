@@ -158,6 +158,9 @@ def prepare_build(tmp_path, monkeypatch):
                 platforms = base / '_internal/PySide6/Qt/plugins/platforms'
                 platforms.mkdir(parents=True)
                 (platforms / 'libqoffscreen.so').write_text('fixture')
+        elif any(str(appdir / 'spellcursor.png') == str(arg) or str(arg).endswith('spellcursor.svg') for arg in args):
+            appdir.mkdir(parents=True, exist_ok=True)
+            (appdir / 'spellcursor.png').write_bytes(b'PNG')
     return module, calls, run
 
 
@@ -174,6 +177,9 @@ def test_build_collects_exact_source_and_separate_worker_then_checks_before_pack
     gate = next(i for i, args in enumerate(calls) if 'scripts/verify-frozen-worker.py' in args)
     package = next(i for i, args in enumerate(calls) if '--appimage-extract-and-run' in args)
     assert gate < package
+    doc_dir = module.APPDIR / 'usr/share/doc/spellcursor'
+    for doc_name in ('LICENSE', 'NOTICE', 'TERMS.md', 'PRIVACY.md', 'SECURITY.md'):
+        assert (doc_dir / doc_name).is_file()
 
 
 def test_failed_build_gate_prevents_appimage_output(tmp_path, monkeypatch):

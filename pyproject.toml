@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spellcursor"
 version = "0.1.0"
-description = "Local desktop cursor overlay utility for Linux written in Python and Qt."
+description = "Cross-platform read-only local desktop overlay, screen OCR, and notes utility written in Python and Qt."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{name = "Boden Crouch"}]
@@ -13,9 +13,8 @@ license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE"]
 classifiers = [
     "Development Status :: 3 - Alpha",
-    "Environment :: X11 Applications :: Qt",
     "Intended Audience :: End Users/Desktop",
-    "Operating System :: POSIX :: Linux",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Topic :: Desktop Environment",
@@ -31,7 +30,7 @@ Security = "https://github.com/bodencrouch/spellcursor/security"
 
 [project.optional-dependencies]
 sdk = ["spellcursor-sdk>=0.1.0"]
-linux-window = ["python-xlib>=0.33,<0.34"]
+linux-window = ["python-xlib>=0.33,<0.34; sys_platform == 'linux'"]
 pyside6 = ["PySide6>=6.8"]
 pyqt6 = ["PyQt6>=6.6"]
 pyqt5 = ["PyQt5>=5.15.10"]

@@ -14,7 +14,6 @@ from spellcursor.extension_runtime import (
 )
 
 
-@unittest.skipUnless(os.name == "posix", "Runner explicitly supports POSIX only")
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -133,10 +132,15 @@ class RuntimeTests(unittest.TestCase):
         approve = Mock()
         with self.assertRaises(ValueError):
             run_extension(self.source, approve=approve)
-        fifo = Path(self.directory.name) / "fifo"
-        os.mkfifo(fifo)
-        with self.assertRaises(ValueError):
-            run_extension(fifo, approve=approve)
+        subdir = Path(self.directory.name) / "subdir"
+        subdir.mkdir()
+        with self.assertRaises((ValueError, OSError)):
+            run_extension(subdir, approve=approve)
+        if hasattr(os, "mkfifo"):
+            fifo = Path(self.directory.name) / "fifo"
+            os.mkfifo(fifo)
+            with self.assertRaises(ValueError):
+                run_extension(fifo, approve=approve)
         approve.assert_not_called()
 
     def test_errors_do_not_disclose_exception_message(self):

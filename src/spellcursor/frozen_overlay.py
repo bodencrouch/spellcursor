@@ -10,7 +10,9 @@ from qtpy.QtCore import Qt, QPoint, QRect, QRectF, QTimer, Signal
 from qtpy.QtGui import QImage, QImageReader, QPainter, QColor
 from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox, QFileDialog, QInputDialog, QSizePolicy
 from spellcursor.model import PixelRect
-from spellcursor.screen_capture import CaptureSession, PortalScreenshotOperation, X11ScreenshotOperation, x11_capability, CaptureCapability
+from spellcursor.screen_capture import (CaptureCapability, CaptureSession, PortalScreenshotOperation,
+                                      QtScreenSnapshotOperation, X11ScreenshotOperation,
+                                      qt_screen_capability, x11_capability)
 from spellcursor.selected_text_action import SelectedTextAction
 from .floating_overlay import FloatingSpellcursor, DragHandle, STYLE
 
@@ -297,13 +299,14 @@ class FloatingPortalSpellcursor(QWidget):
         self._opening_image = False
         self._local_image_serial = 0
         self._native_screen = None
-        if backend not in ('portal', 'x11', 'choose', 'live-x11', 'live-window-x11', 'native-screen'):
+        if backend not in ('portal', 'x11', 'choose', 'live-x11', 'live-window-x11', 'native-screen', 'qt-screen'):
             raise ValueError('Choose an explicit supported capture mode')
         self.backend = backend
         factory = self.snapshot_operation
         self.session = CaptureSession(operation_factory or factory, self.capture_changed,
                                       CaptureCapability(backend, x11_capability().implemented, 'named-window-region' if backend == 'live-window-x11' else 'screen-region', 'Open a stopped viewer. Single-screen X11 at 100% scale; named-window mode also requires XComposite and python-xlib. Start requires separate confirmation.') if backend in ('live-x11', 'live-window-x11') else
                                       self.native_capability() if backend == 'native-screen' else
+                                      qt_screen_capability() if backend == 'qt-screen' else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Spellcursor does not capture.') if backend == 'choose' else None)
         layout = QVBoxLayout(self)
@@ -332,7 +335,8 @@ class FloatingPortalSpellcursor(QWidget):
         self.backend_choice.addItem("Live X11 region magnifier (confirmation required)", "live-x11")
         self.backend_choice.addItem("Live X11 named-window spellcursor (includes covered content)", "live-window-x11")
         self.backend_choice.addItem("Native screen snapshot (Qt6; temporary stream)", "native-screen")
-        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2, 'live-x11': 3, 'live-window-x11': 4, 'native-screen': 5}[backend])
+        self.backend_choice.addItem("Desktop screen snapshot (Windows / macOS / X11)", "qt-screen")
+        self.backend_choice.setCurrentIndex({'choose': 0, 'portal': 1, 'x11': 2, 'live-x11': 3, 'live-window-x11': 4, 'native-screen': 5, 'qt-screen': 6}[backend])
         layout.addWidget(self.backend_choice)
         self.capture_button = QPushButton("Capture full X11 desktop" if backend == 'x11' else "Request screenshot…")
         self.capture_button.clicked.connect(self.request_capture)
@@ -375,6 +379,8 @@ class FloatingPortalSpellcursor(QWidget):
         if self.backend == 'native-screen':
             from .native_screen_capture import NativeScreenScreenshotOperation
             return NativeScreenScreenshotOperation(result, screen=self._native_screen, parent=self)
+        if self.backend == 'qt-screen':
+            return QtScreenSnapshotOperation(result)
         if self.backend == 'x11':
             return X11ScreenshotOperation(result)
         if self.backend == 'portal':
@@ -441,6 +447,7 @@ class FloatingPortalSpellcursor(QWidget):
         self.session = CaptureSession(factory, self.capture_changed,
                                       CaptureCapability(backend, x11_capability().implemented, 'named-window-region' if backend == 'live-window-x11' else 'screen-region', 'Open a stopped viewer. Single-screen X11 at 100% scale; named-window mode also requires XComposite and python-xlib. Start requires separate confirmation.') if backend in ('live-x11', 'live-window-x11') else
                                       self.native_capability() if backend == 'native-screen' else
+                                      qt_screen_capability() if backend == 'qt-screen' else
                                       x11_capability() if backend == 'x11' else
                                       CaptureCapability('choose', False, 'none', 'Choose a capture method. Opening Spellcursor does not capture.') if backend == 'choose' else None)
         self.capture_button.setText('Open live magnifier…' if backend in ('live-x11', 'live-window-x11') else 'Capture full X11 desktop' if backend == 'x11' else 'Request screenshot…')

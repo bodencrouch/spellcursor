@@ -43,9 +43,10 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(native.actions[0].workflow, manifest.actions[0].workflow)
             self.assertEqual(native.platform_status("linux"), "unknown")
             self.assertEqual(native.actions[0].default_shortcut, "Ctrl+Alt+R")
-            self.assertIn("Compatibility unverified", catalog.actions[-1].display_title)
-            self.assertEqual(len(discover_extensions(root, app_id="other").actions),
-                             len(BUILTIN_ACTION_IDS))
+            ext_action = next(a for a in catalog.actions if a.id == manifest.actions[0].id)
+            self.assertIn("Compatibility unverified", ext_action.display_title)
+            host_only = discover_extensions(Path(root) / "empty", app_id="other").actions
+            self.assertEqual(discover_extensions(root, app_id="other").actions, host_only)
 
     def test_deterministic_serialization_and_independent_dict(self):
         manifest = example()
@@ -126,10 +127,16 @@ class ManifestTests(unittest.TestCase):
     def test_no_paths_created_for_invalid_identifier(self):
         data = example().to_dict()
         data["id"] = "../escape"
-        with patch("spellcursor.extension_sdk.TemporaryDirectory") as temporary:
-            with self.assertRaises(ManifestError):
-                validate_manifest(json.dumps(data))
-            temporary.assert_not_called()
+        sandbox = Path(tempfile.mkdtemp())
+        try:
+            before = sorted(sandbox.iterdir())
+            with patch("tempfile.TemporaryDirectory") as temporary:
+                with self.assertRaises(ManifestError):
+                    validate_manifest(json.dumps(data))
+                temporary.assert_not_called()
+            self.assertEqual(sorted(sandbox.iterdir()), before)
+        finally:
+            sandbox.rmdir()
 
 
 class CapabilityTests(unittest.TestCase):

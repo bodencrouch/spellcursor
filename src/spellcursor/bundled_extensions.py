@@ -44,7 +44,10 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None):
     provider_keys = {package.message_provider.key for package in shipped.packages
                      if package.message_provider is not None}
     for package in installed.packages:
-        if package.id in reserved:
+        if package.id == 'spellcursor' or package.id.startswith('spellcursor.'):
+            diagnostics.append(ExtensionDiagnostic(package.directory,
+                'Package identity uses the reserved spellcursor.* namespace', package.id))
+        elif package.id in reserved:
             diagnostics.append(ExtensionDiagnostic(package.directory,
                 'Package identity is reserved for a bundled extension', package.id))
         elif package.message_provider is not None and package.message_provider.key in provider_keys:

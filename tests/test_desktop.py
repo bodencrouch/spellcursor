@@ -16,6 +16,13 @@ class Source(QObject):
     def stop(self): pass
     def request_scroll(self, direction): pass
 
+
+class _TestProvider:
+    key = 'example-chat'
+    display_name = 'ExampleChat'
+    source_name = 'example-chat-accessibility'
+    identity_name = 'example-message-id'
+
 def test_deleting_animating_surface_disconnects_mask_callback(tmp_path, monkeypatch):
     import sys
     import traceback
@@ -65,7 +72,11 @@ def test_live_backup_selection_and_unload(tmp_path):
 
 def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
     journal = Journal(tmp_path / 'geometry.sqlite3')
-    surface = DesktopSpellcursor(journal=journal, source=Source())
+    unconfigured = DesktopSpellcursor(journal=journal, source=Source())
+    assert unconfigured.start_capture() is False
+    unconfigured.close()
+
+    surface = DesktopSpellcursor(journal=journal, source=Source(), provider=_TestProvider())
     surface.start_capture()
     surface.resize(700, 400)  # A compositor can reserve taskbar space.
     surface.accept_snapshot(dict(scope='sample',complete=True,messages=[
@@ -96,10 +107,10 @@ def test_desktop_coordinates_stay_one_to_one_and_actions_work(tmp_path):
     assert surface.selected_ids == ('1','2')
     assert [record['text'] for record in surface.selected_records()] == ['First','Second']
     menu = surface.build_menu()
-    capture = menu.actions()[0]
-    capture.trigger()
+    assert any('About Spellcursor' in action.text() for action in menu.actions())
+    surface.start_capture()
     assert surface.running
-    capture.trigger()
+    surface.pause_capture()
     assert not surface.running
     surface.close()
     journal.close()
@@ -124,7 +135,7 @@ def test_failed_observation_stays_pending_until_retry(tmp_path, monkeypatch):
     assert len(queued) == 1
     queued.close()
     monkeypatch.setattr(journal, 'observe', observe)
-    surface = DesktopSpellcursor(journal=journal, source=Source())
+    surface = DesktopSpellcursor(journal=journal, source=Source(), provider=_TestProvider())
     surface.start_capture()
     assert surface.running and not surface._pending_observations
     assert journal.latest('sample',['1'])[0]['text'] == 'Keep this'
@@ -133,7 +144,7 @@ def test_failed_observation_stays_pending_until_retry(tmp_path, monkeypatch):
 
 def test_explicit_pause_discards_late_snapshot_until_restart(tmp_path):
     journal = Journal(tmp_path / 'paused.sqlite3')
-    surface = DesktopSpellcursor(journal=journal, source=Source())
+    surface = DesktopSpellcursor(journal=journal, source=Source(), provider=_TestProvider())
     snapshot = dict(scope='sample', complete=True, messages=[
         dict(id='1', text='Late snapshot', bounds=[50,50,300,60])])
     surface.pause_capture()
@@ -154,7 +165,7 @@ def test_startup_storage_failure_explains_failure_without_capture(monkeypatch):
     import spellcursor.app as app_module
     import spellcursor.desktop as desktop_module
     messages = []
-    def fail():
+    def fail(*args, **kwargs):
         raise sqlite3.DatabaseError('Invalid local database')
     monkeypatch.setattr(desktop_module, 'DesktopSpellcursor', fail)
     monkeypatch.setattr(QMessageBox, 'critical', lambda *args: messages.append(args[2]))
@@ -187,7 +198,7 @@ def test_cancelled_drag_does_not_move_handle_and_free_drop_stays_reachable(tmp_p
 
 def test_selection_write_failure_restores_visible_selection_and_scope_loading(tmp_path, monkeypatch):
     journal = Journal(tmp_path / 'selection-failure.sqlite')
-    surface = DesktopSpellcursor(journal=journal, source=Source())
+    surface = DesktopSpellcursor(journal=journal, source=Source(), provider=_TestProvider())
     def snapshot(scope):
         return dict(scope=scope,complete=True,messages=[dict(id='1',text='One',bounds=[50,50,200,60]),dict(id='2',text='Two',bounds=[50,120,200,60])])
     surface.accept_snapshot(snapshot('room'))

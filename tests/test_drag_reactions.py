@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from spellcursor.extensions import discover_extensions
-from spellcursor.drag_reactions import matching_reactions, validated_target
+from spellcursor.extensions.catalog import discover_extensions
+from spellcursor.extensions.drag_reactions import matching_reactions, validated_target
 
 TARGET = dict(role='Push Button', name='Example', description='', bounds=[10, 20, 80, 40])
 

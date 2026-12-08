@@ -1,9 +1,9 @@
 import os
-from spellcursor.journal import Journal
+from spellcursor.storage.journal import Journal
 
 
 def test_live_head_survives_future_imports_clock_rollback_and_restart(tmp_path):
-    from spellcursor.journal import export_records
+    from spellcursor.storage.journal import export_records
 
     path = tmp_path / 'journal.sqlite'
     journal = Journal(path)
@@ -50,7 +50,7 @@ def test_live_head_failure_rolls_back_observation(tmp_path):
 def test_latest_uses_chronology_after_import_and_keeps_equal_time_edits(tmp_path):
     import json
     import pytest
-    from spellcursor.journal import export_records
+    from spellcursor.storage.journal import export_records
 
     journal = Journal(tmp_path / 'journal.sqlite')
     current = journal.observe('room', '1', 'B', observed_at='2026-09-20T12:00:00+00:00')
@@ -111,7 +111,7 @@ def test_selection_backup_and_private_permissions(tmp_path):
 def test_json_merge_validation_and_rollback(tmp_path):
     import json
     import pytest
-    from spellcursor.journal import export_records
+    from spellcursor.storage.journal import export_records
 
     original = Journal(tmp_path / 'original.sqlite')
     original.observe('r', 'x', 'A')
@@ -144,7 +144,7 @@ def test_exports_preserve_order_unicode_and_escape(tmp_path):
     import csv
     import io
     import json
-    from spellcursor.journal import export_records
+    from spellcursor.storage.journal import export_records
 
     journal = Journal(tmp_path / 'journal.sqlite')
     journal.observe('r', 'x', '<雪> & "hi"\nnext', author='=FORMULA()')
@@ -162,7 +162,7 @@ def test_exports_preserve_order_unicode_and_escape(tmp_path):
 
 def test_backup_failure_keeps_destination_and_cleans_temporary(tmp_path, monkeypatch):
     import pytest
-    import spellcursor.journal as module
+    import spellcursor.storage.journal as module
 
     journal = Journal(tmp_path / 'journal.sqlite')
     destination = tmp_path / 'existing.sqlite'

@@ -6,7 +6,7 @@ Launch itself does not request capture. Platform capability checks do not captur
 import sys
 from qtpy.QtWidgets import QApplication, QPushButton, QLabel
 from snapshot_extension_host import SnapshotExtensionHost
-from spellcursor.screen_capture import CaptureSession, PortalScreenshotOperation
+from spellcursor.capture.screen_capture import CaptureSession, PortalScreenshotOperation
 
 
 class PortalSnapshotHost(SnapshotExtensionHost):

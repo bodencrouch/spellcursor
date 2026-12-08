@@ -319,7 +319,7 @@ def test_zoom_increases_rendered_source_and_strip_moves_without_pointer():
 
 
 def test_generated_image_runs_real_ocr_through_review_and_export():
-    from spellcursor.ocr import TesseractOcr
+    from spellcursor.capture.ocr import TesseractOcr
     import time
     window = SpellcursorController(Capture(), TesseractOcr())
     image = QImage(1000, 180, QImage.Format_RGB32)
@@ -344,7 +344,7 @@ def test_generated_image_runs_real_ocr_through_review_and_export():
 
 
 def test_escape_cancels_drawing_and_resizing_until_mouse_release():
-    from spellcursor.widgets import SnapshotCanvas
+    from spellcursor.ui.widgets import SnapshotCanvas
     canvas = SnapshotCanvas()
     canvas.resize(800, 600)
     canvas.set_image(QImage(800, 600, QImage.Format_RGB32))
@@ -363,7 +363,7 @@ def test_escape_cancels_drawing_and_resizing_until_mouse_release():
 
 
 def test_overlapping_handles_resize_only_nearest_edge_per_axis():
-    from spellcursor.widgets import SnapshotCanvas
+    from spellcursor.ui.widgets import SnapshotCanvas
     canvas = SnapshotCanvas()
     canvas.resize(800, 600)
     canvas.set_image(QImage(800, 600, QImage.Format_RGB32))

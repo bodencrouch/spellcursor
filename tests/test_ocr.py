@@ -6,7 +6,7 @@ from qtpy.QtGui import QColor, QFont, QImage, QPainter
 from qtpy.QtWidgets import QApplication
 
 from spellcursor.model import PixelRect
-from spellcursor.ocr import TesseractOcr, parse_tsv
+from spellcursor.capture.ocr import TesseractOcr, parse_tsv
 
 APP = QApplication.instance() or QApplication([])
 
@@ -33,7 +33,7 @@ def test_tsv_is_conservative_groups_lines_preserves_tabs_and_offsets() -> None:
 
 
 def test_missing_tesseract_has_useful_error(monkeypatch) -> None:
-    import spellcursor.ocr as ocr_module
+    import spellcursor.capture.ocr as ocr_module
     monkeypatch.setattr(ocr_module, "find_tesseract", lambda *_args, **_kwargs: None)
     service = TesseractOcr()
     errors = []

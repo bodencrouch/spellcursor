@@ -116,8 +116,8 @@ jobs:
           from qtpy.QtCore import Qt
           from qtpy.QtGui import QColor, QPainter, QFont
           from qtpy.QtWidgets import QApplication, QWidget
-          from spellcursor.capture import load_local_image
-          from spellcursor.frozen_overlay import FrozenImageTarget
+          from spellcursor.capture.portal import load_local_image
+          from spellcursor.ui.frozen_overlay import FrozenImageTarget
           app = QApplication([])
           assert app.platformName() == "wayland"
           class Scene(QWidget):

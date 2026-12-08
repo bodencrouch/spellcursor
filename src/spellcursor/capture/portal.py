@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from .qt_dbus import completed_reply
+from spellcursor.capture.qt_dbus import completed_reply
 
 import os
 import re

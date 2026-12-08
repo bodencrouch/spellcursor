@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Protocol
 
-from .screen_capture import CaptureCapability
+from spellcursor.capture.screen_capture import CaptureCapability
 
 
 class LiveSignal(Protocol):
@@ -38,9 +38,9 @@ class LiveCaptureSource(Protocol):
 def create_live_source(backend: str, parent: Any = None) -> LiveCaptureSource:
     """Resolve an explicit backend without capture or a fallback selection."""
     if backend == 'x11-window':
-        from .live_window_x11 import LiveX11Window
+        from spellcursor.capture.live_window_x11 import LiveX11Window
         return LiveX11Window(parent)
     if backend != 'x11-region':
         raise ValueError(f'Live capture backend is not implemented: {backend}')
-    from .live_x11 import LiveX11Region
+    from spellcursor.capture.live_x11 import LiveX11Region
     return LiveX11Region(parent)

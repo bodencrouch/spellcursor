@@ -16,7 +16,7 @@ from spellcursor_sdk import (
     describe_workflow,
     validate_addon_manifest,
 )
-from spellcursor.extensions import (
+from spellcursor.extensions.catalog import (
     BUILTIN_ACTION_IDS,
     MAX_MANIFEST_BYTES,
     discover_extensions,

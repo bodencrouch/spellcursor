@@ -199,7 +199,7 @@ class ObservationSpool:
         rollback journal in the same private directory, allowing SQLite's
         super-journal protocol to commit or roll back the erase together.
         """
-        from .journal import HISTORY_TABLES
+        from spellcursor.storage.journal import HISTORY_TABLES
 
         connection = journal.connection
         alias = 'spellcursor_pending_spool'

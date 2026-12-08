@@ -185,7 +185,7 @@ class PortalScreenshotOperation:
     def start(self) -> None:
         if self._finished or self._capture is not None:
             raise RuntimeError("Screenshot operations are single-use")
-        from spellcursor.capture import PortalCapture
+        from spellcursor.capture.portal import PortalCapture
         capture = self._capture = PortalCapture(parent=self._parent)
         capture.image_ready.connect(lambda image: self._finish("image", image))
         capture.cancelled.connect(lambda: self._finish("cancelled", None))

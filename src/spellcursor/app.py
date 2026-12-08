@@ -12,14 +12,14 @@ from qtpy.QtGui import QFont, QImage, QPainter, QPixmap
 from qtpy.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QScrollArea,
     QSpinBox, QSplitter, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget)
-from .capture import PortalCapture
+from .capture.portal import PortalCapture
 from .model import SpellcursorModel, PixelRect, RecognizedRow
-from .ocr import TesseractOcr
-from .notes import NotesWindow
-from .journal import Journal
-from .theme import apply_theme
-from .widgets import MoveHandle, RowList, SnapshotCanvas
-from .selected_text_action import SelectedTextAction
+from .capture.ocr import TesseractOcr
+from .ui.notes import NotesWindow
+from .storage.journal import Journal
+from .ui.theme import apply_theme
+from .ui.widgets import MoveHandle, RowList, SnapshotCanvas
+from .ui.selected_text_action import SelectedTextAction
 
 
 def button(text, action, primary=False):
@@ -218,7 +218,7 @@ class _QtScreenCaptureAdapter(QObject):
         self._op = None
 
     def capture(self, _parent_window: str = "") -> None:
-        from .screen_capture import QtScreenSnapshotOperation
+        from .capture.screen_capture import QtScreenSnapshotOperation
         if self._op is not None:
             return
 
@@ -614,9 +614,9 @@ def self_test(application):
     """Exercise bundled capture dependencies, storage, selection and OCR."""
     import json
     import tempfile
-    from .desktop import DesktopSpellcursor
-    from .journal import Journal
-    from .notes import NoteEditor, export_notes, import_notes
+    from .ui.desktop import DesktopSpellcursor
+    from .storage.journal import Journal
+    from .ui.notes import NoteEditor, export_notes, import_notes
     if sys.platform.startswith('linux'):
         try:
             import gi
@@ -759,7 +759,7 @@ def _configure_qt_platform(platform: str | None = None, env=None, argv=None) -> 
 
 def main():
     if '--capture-worker' in sys.argv:
-        from .accessibility import capture_worker
+        from .capture.accessibility import capture_worker
         return capture_worker()
     if "--help" in sys.argv or "-h" in sys.argv:
         print("usage: spellcursor [--version | --self-test | --check-capture [--pid PID] | --snapshot | --accessibility]\n\n"
@@ -778,13 +778,13 @@ def main():
     application.setApplicationName("Spellcursor")
     apply_theme(application)
     if '--accessibility' in sys.argv:
-        from .frozen_overlay import FloatingPortalSpellcursor
+        from .ui.frozen_overlay import FloatingPortalSpellcursor
         application.setQuitOnLastWindowClosed(False)
         control = FloatingPortalSpellcursor(backend='choose')
         control.closed.connect(application.quit)
         control.show()
         return application.exec()
-    from .bundled_extensions import compose_message_sources
+    from .extensions.bundled import compose_message_sources
     from qtpy.QtCore import QSettings
     app_data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
     catalog, providers, _default_provider = compose_message_sources(app_data)
@@ -801,7 +801,7 @@ def main():
         provider_key = sys.argv[index + 1]
     provider = providers.get(provider_key)
     if '--check-capture' in sys.argv:
-        from .accessibility import MAX_READ_TIMEOUT, read_snapshot
+        from .capture.accessibility import MAX_READ_TIMEOUT, read_snapshot
         process_id = None
         if '--pid' in sys.argv:
             index = sys.argv.index('--pid')
@@ -819,12 +819,12 @@ def main():
     if "--self-test" in sys.argv:
         return self_test(application)
     if '--snapshot' in sys.argv:
-        from .journal import Journal
+        from .storage.journal import Journal
         controller = SpellcursorController(journal=Journal(
             Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
             / 'observations.sqlite3'), owns_journal=True)
     else:
-        from .desktop import DesktopSpellcursor
+        from .ui.desktop import DesktopSpellcursor
         application.setQuitOnLastWindowClosed(False)
         try:
             controller = DesktopSpellcursor(provider=provider, providers=providers, catalog=catalog)

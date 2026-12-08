@@ -10,11 +10,11 @@ from qtpy.QtCore import Qt, QPoint, QRect, QRectF, QTimer, Signal
 from qtpy.QtGui import QImage, QImageReader, QPainter, QColor
 from qtpy.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollBar, QComboBox, QFileDialog, QInputDialog, QSizePolicy
 from spellcursor.model import PixelRect
-from spellcursor.screen_capture import (CaptureCapability, CaptureSession, PortalScreenshotOperation,
+from spellcursor.capture.screen_capture import (CaptureCapability, CaptureSession, PortalScreenshotOperation,
                                       QtScreenSnapshotOperation, X11ScreenshotOperation,
                                       qt_screen_capability, x11_capability)
-from spellcursor.selected_text_action import SelectedTextAction
-from .floating_overlay import FloatingSpellcursor, DragHandle, STYLE
+from spellcursor.ui.selected_text_action import SelectedTextAction
+from spellcursor.ui.floating_overlay import FloatingSpellcursor, DragHandle, STYLE
 
 
 class FrozenImageTarget(QWidget):
@@ -368,7 +368,7 @@ class FloatingPortalSpellcursor(QWidget):
 
     @staticmethod
     def native_capability():
-        from .native_screen_capture import native_screen_capability
+        from spellcursor.capture.native_screen_capture import native_screen_capability
         return native_screen_capability()
 
     def native_warning(self):
@@ -377,7 +377,7 @@ class FloatingPortalSpellcursor(QWidget):
 
     def snapshot_operation(self, result):
         if self.backend == 'native-screen':
-            from .native_screen_capture import NativeScreenScreenshotOperation
+            from spellcursor.capture.native_screen_capture import NativeScreenScreenshotOperation
             return NativeScreenScreenshotOperation(result, screen=self._native_screen, parent=self)
         if self.backend == 'qt-screen':
             return QtScreenSnapshotOperation(result)
@@ -470,7 +470,7 @@ class FloatingPortalSpellcursor(QWidget):
         if self._closed:
             return
         if self.live_window is None:
-            from .live_overlay import LiveSpellcursor
+            from spellcursor.ui.live_overlay import LiveSpellcursor
             window = self.live_window = LiveSpellcursor(mode='window-region' if self.backend == 'live-window-x11' else 'screen-region')
             window.closed.connect(lambda: setattr(self, 'live_window', None))
             window.closed.connect(window.deleteLater)
@@ -488,7 +488,7 @@ class FloatingPortalSpellcursor(QWidget):
             self.open_live()
             return
         if self.backend == 'native-screen':
-            from .native_screen_capture import native_uses_portal_picker
+            from spellcursor.capture.native_screen_capture import native_uses_portal_picker
             self._native_screen = None
             if not self.session.capability.implemented:
                 self.status.setText(self.session.capability.detail)
@@ -554,7 +554,7 @@ class FloatingPortalSpellcursor(QWidget):
             target.show()
             spellcursor_type = FrozenSpellcursor
             if QApplication.platformName().lower().startswith('wayland'):
-                from .embedded_frozen_review import EmbeddedFrozenSpellcursor
+                from spellcursor.ui.embedded_frozen_review import EmbeddedFrozenSpellcursor
                 spellcursor_type = EmbeddedFrozenSpellcursor
             spellcursor = self.spellcursor = spellcursor_type(target, request_id, backend=backend)
             spellcursor.closing.connect(self.review_closed)

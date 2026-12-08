@@ -5,15 +5,15 @@ import os
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from qtpy.QtWidgets import QApplication
-from spellcursor.archive import ArchiveWindow, save_text
-from spellcursor.journal import Journal
+from spellcursor.ui.archive import ArchiveWindow, save_text
+from spellcursor.storage.journal import Journal
 
 APP = QApplication.instance() or QApplication([])
 
 
 def test_history_pages_filter_all_rows_and_preserve_hidden_selection(tmp_path, monkeypatch):
-    from spellcursor.archive import PAGE_SIZE, SELECTION_SCOPE
-    from spellcursor.journal import export_records
+    from spellcursor.ui.archive import PAGE_SIZE, SELECTION_SCOPE
+    from spellcursor.storage.journal import export_records
 
     journal = Journal(tmp_path / 'journal.sqlite')
     first = journal.observe('room', '0', 'first row')
@@ -53,7 +53,7 @@ def test_history_pages_filter_all_rows_and_preserve_hidden_selection(tmp_path, m
 
 
 def test_filtered_selection_preserves_hidden_ids_and_visible_deselection(tmp_path):
-    from spellcursor.archive import SELECTION_SCOPE
+    from spellcursor.ui.archive import SELECTION_SCOPE
 
     journal = Journal(tmp_path / 'journal.sqlite')
     hidden = journal.observe('room', '1', 'hidden apple')

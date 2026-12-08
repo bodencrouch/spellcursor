@@ -12,7 +12,7 @@ from typing import Mapping
 from qtpy.QtCore import QCoreApplication, QObject, QProcess, QTimer, Signal
 from qtpy.QtGui import QImage
 
-from .model import PixelRect, RecognizedRow
+from ..model import PixelRect, RecognizedRow
 
 
 _RETIRED_READERS = set()

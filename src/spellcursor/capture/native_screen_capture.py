@@ -11,7 +11,7 @@ import math
 import os
 import sys
 
-from .screen_capture import CaptureCapability, Result
+from spellcursor.capture.screen_capture import CaptureCapability, Result
 
 
 _MAX_DIMENSION = 16_384

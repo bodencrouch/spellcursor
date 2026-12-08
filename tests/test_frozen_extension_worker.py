@@ -7,7 +7,7 @@ import sys
 from unittest.mock import patch
 
 import pytest
-from spellcursor import isolated_worker as runtime
+from spellcursor.extensions import isolated_worker as runtime
 from qtpy.QtWidgets import QApplication
 
 app = QApplication.instance() or QApplication([])
@@ -134,7 +134,7 @@ def test_build_gate_rejects_wrong_protocol():
 
 
 def test_frozen_action_available_only_with_worker_and_reviewable_source(tmp_path, monkeypatch):
-    from spellcursor.selected_text_action import SelectedTextAction
+    from spellcursor.ui.selected_text_action import SelectedTextAction
     frozen_layout(tmp_path, monkeypatch)
     panel = SelectedTextAction()
     panel.set_selection('synthetic')
@@ -179,7 +179,7 @@ def test_build_collects_exact_source_and_separate_worker_then_checks_before_pack
     assert len(builds) == 2
     assert f'{ROOT / "src/spellcursor_extensions/selected_text.py"}:spellcursor_extensions' in builds[0]
     assert '--console' in builds[1]
-    assert 'src/spellcursor/_isolated_worker_main.py' in builds[1]
+    assert 'src/spellcursor/extensions/_isolated_worker_main.py' in builds[1]
     assert builds[0][builds[0].index('--workpath') + 1] != builds[1][builds[1].index('--workpath') + 1]
     gate = next(i for i, args in enumerate(calls) if 'scripts/verify-frozen-worker.py' in args)
     package = next(i for i, args in enumerate(calls) if '--appimage-extract-and-run' in args)
@@ -202,7 +202,7 @@ def test_failed_build_gate_prevents_appimage_output(tmp_path, monkeypatch):
 
 
 def test_missing_reviewable_source_disables_packaged_action(tmp_path, monkeypatch):
-    import spellcursor.selected_text_action as action
+    import spellcursor.ui.selected_text_action as action
     frozen_layout(tmp_path, monkeypatch)
     monkeypatch.setattr(action, 'BUNDLED_SOURCE', tmp_path / 'missing-source.py')
     panel = action.SelectedTextAction()

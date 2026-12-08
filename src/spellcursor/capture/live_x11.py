@@ -1,7 +1,7 @@
 """Opt-in X11 region stream. Import/construction never capture screen pixels."""
 from qtpy.QtCore import QObject, QRect, QTimer, Signal
 from qtpy.QtGui import QGuiApplication
-from .screen_capture import CaptureCapability, x11_capability
+from spellcursor.capture.screen_capture import CaptureCapability, x11_capability
 
 
 class LiveX11Region(QObject):

@@ -85,7 +85,7 @@ class FrozenIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.control.spellcursor)
 
     def test_delivered_image_opens_frozen_overlay_without_ocr(self):
-        with patch('spellcursor.ocr.TesseractOcr.recognize') as recognize:
+        with patch('spellcursor.capture.ocr.TesseractOcr.recognize') as recognize:
             spellcursor = self.deliver()
             recognize.assert_not_called()
         self.assertTrue(spellcursor.isVisible())
@@ -231,8 +231,8 @@ class FrozenIntegrationTests(unittest.TestCase):
             from qtpy.QtWidgets import QApplication
             from qtpy.QtGui import QImage
             from qtpy.QtCore import QEventLoop, QTimer
-            from spellcursor.frozen_overlay import FloatingPortalSpellcursor
-            from spellcursor.ocr import _RETIRED_READERS
+            from spellcursor.ui.frozen_overlay import FloatingPortalSpellcursor
+            from spellcursor.capture.ocr import _RETIRED_READERS
             app = QApplication([])
             operations = []
             class Operation:

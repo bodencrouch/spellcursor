@@ -3,7 +3,7 @@ import sys
 import types
 import unittest
 from unittest.mock import patch
-from spellcursor.screen_capture import CaptureSession, PortalScreenshotOperation, platform_capability
+from spellcursor.capture.screen_capture import CaptureSession, PortalScreenshotOperation, platform_capability
 
 
 class FakeOperation:
@@ -215,7 +215,7 @@ class FakePortal:
 class PortalAdapterTests(unittest.TestCase):
     def setUp(self):
         self.results = []
-        self.patch = patch.dict(sys.modules, {"spellcursor.capture": types.SimpleNamespace(PortalCapture=FakePortal)})
+        self.patch = patch.dict(sys.modules, {"spellcursor.capture.portal": types.SimpleNamespace(PortalCapture=FakePortal)})
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.operation = PortalScreenshotOperation(lambda *args: self.results.append(args), parent_window="x11:123")

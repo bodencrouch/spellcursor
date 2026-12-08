@@ -13,18 +13,18 @@ from qtpy.QtWidgets import (QApplication, QFileDialog, QMenu, QMessageBox,
     QToolTip, QFrame, QHBoxLayout, QPushButton, QTextEdit, QWidget, QSystemTrayIcon,
     QGraphicsOpacityEffect, QShortcut)
 
-from .accessibility import AccessibilityCapture
-from .archive import ArchiveWindow, save_text
-from .journal import Journal, export_records
-from .spool import ObservationSpool, SpoolError, SpoolFull
-from .observation_ingestion import (snapshot_observations, flush_observations,
+from spellcursor.capture.accessibility import AccessibilityCapture
+from spellcursor.ui.archive import ArchiveWindow, save_text
+from spellcursor.storage.journal import Journal, export_records
+from spellcursor.storage.spool import ObservationSpool, SpoolError, SpoolFull
+from spellcursor.storage.observation_ingestion import (snapshot_observations, flush_observations,
     QueueReadError, JournalWriteError, QueueAcknowledgeError)
-from .wrap import WrapCanvas
-from .appearance import APPEARANCE as A
-from .notes import NoteEditor, NotesWindow
-from .extensions import BUILTIN_ACTION_IDS, current_platform, discover_extensions, action_command
-from .extension_settings import ActionSettingsDialog
-from .drag_reactions import matching_reactions, validated_target
+from spellcursor.ui.wrap import WrapCanvas
+from spellcursor.ui.appearance import APPEARANCE as A
+from spellcursor.ui.notes import NoteEditor, NotesWindow
+from spellcursor.extensions.catalog import BUILTIN_ACTION_IDS, current_platform, discover_extensions, action_command
+from spellcursor.ui.extension_settings import ActionSettingsDialog
+from spellcursor.extensions.drag_reactions import matching_reactions, validated_target
 
 
 class SelectionHandle(QPushButton):
@@ -183,10 +183,10 @@ class DesktopSpellcursor(WrapCanvas):
         self.history.erase_requested.connect(self.erase_local_history)
         self.snapshot_window = None
         self.accessibility_window = None
-        from .extensions import ExtensionCatalog
+        from spellcursor.extensions.catalog import ExtensionCatalog
         self.extension_catalog = replace(catalog, app_id=provider.key if provider else None) if catalog else ExtensionCatalog((), (), None, current_platform())
         self._action_specs = {action.id: action for action in self.extension_catalog.actions}
-        from .desktop_menu import migrate_action_preferences
+        from spellcursor.ui.desktop_menu import migrate_action_preferences
         migrate_action_preferences(self._action_specs.values())
         self._action_shortcuts = []
         self._install_action_shortcuts()
@@ -1213,7 +1213,7 @@ class DesktopSpellcursor(WrapCanvas):
     def show_accessibility(self):
         """Bundled declarative action opens UI only, never captures automatically."""
         if self.accessibility_window is None:
-            from .frozen_overlay import FloatingPortalSpellcursor
+            from spellcursor.ui.frozen_overlay import FloatingPortalSpellcursor
             window = self.accessibility_window = FloatingPortalSpellcursor(backend='choose')
             window.closed.connect(lambda: setattr(self, 'accessibility_window', None))
             window.closed.connect(window.deleteLater)
@@ -1222,7 +1222,7 @@ class DesktopSpellcursor(WrapCanvas):
 
     def show_snapshot(self):
         if self.snapshot_window is None:
-            from .app import SpellcursorController
+            from ..app import SpellcursorController
             self.snapshot_window = SpellcursorController(standalone=False, journal=self.journal)
         self.snapshot_window.show()
         self.snapshot_window.capture_screen()
@@ -1352,7 +1352,7 @@ class DesktopSpellcursor(WrapCanvas):
         self.status('Action layout and Spellcursor shortcuts saved.')
 
     def build_menu(self):
-        from .desktop_menu import build_menu
+        from spellcursor.ui.desktop_menu import build_menu
         return build_menu(self)
 
     def menu(self, point):

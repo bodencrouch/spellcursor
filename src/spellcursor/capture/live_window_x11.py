@@ -14,7 +14,7 @@ from pathlib import Path
 from qtpy.QtCore import QObject, QRect, QTimer, Signal
 from qtpy.QtGui import QGuiApplication, QImage, QPixmap
 
-from .screen_capture import CaptureCapability, x11_capability
+from spellcursor.capture.screen_capture import CaptureCapability, x11_capability
 
 _CONNECT_LOCK = threading.RLock()
 

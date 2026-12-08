@@ -7,7 +7,7 @@ Capture helpers receive validated data and never import this composition root.
 """
 from spellcursor_extensions import (DEFAULT_MESSAGE_ADAPTER, bundled_message_adapters,
                              RESERVED_PACKAGE_IDS, RESERVED_ACTION_IDS)
-from .message_adapters import MessageAdapter, validate_message_adapter
+from spellcursor.extensions.message_adapters import MessageAdapter, validate_message_adapter
 
 
 def load_bundled_message_adapters() -> dict[str, MessageAdapter]:
@@ -34,7 +34,7 @@ def _append_package(
     contributed_actions,
     max_total_actions,
 ):
-    from .extensions import ExtensionDiagnostic
+    from spellcursor.extensions.catalog import ExtensionDiagnostic
 
     if package.id == 'spellcursor' or package.id.startswith('spellcursor.'):
         diagnostics.append(ExtensionDiagnostic(package.directory,
@@ -80,7 +80,7 @@ def load_action_catalog(user_data_dir, *, app_id=None, platform=None, include_en
     from pathlib import Path
     import spellcursor_extensions
     from spellcursor_sdk.registry import discover_addon_manifests
-    from .extensions import (
+    from spellcursor.extensions.catalog import (
         BUILTIN_ACTION_IDS,
         MAX_TOTAL_EXTENSION_ACTIONS,
         ExtensionCatalog,

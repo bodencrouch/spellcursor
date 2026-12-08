@@ -3,7 +3,7 @@ import time
 from qtpy.QtCore import QPointF, QRect, QRectF, QEvent, Qt, Signal, QVariantAnimation, QEasingCurve
 from qtpy.QtGui import QColor, QImage, QPainter, QPen
 from qtpy.QtWidgets import QApplication, QWidget
-from .appearance import APPEARANCE as A
+from spellcursor.ui.appearance import APPEARANCE as A
 
 
 class WrapCanvas(QWidget):

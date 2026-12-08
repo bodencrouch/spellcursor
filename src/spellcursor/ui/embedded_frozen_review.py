@@ -10,8 +10,8 @@ from qtpy.QtCore import QEvent, QPoint, QRect, Qt
 from qtpy.QtGui import QPixmap
 from qtpy.QtWidgets import QSizeGrip
 
-from .floating_overlay import DragHandle
-from .frozen_overlay import FrozenSpellcursor
+from spellcursor.ui.floating_overlay import DragHandle
+from spellcursor.ui.frozen_overlay import FrozenSpellcursor
 
 
 # Bound the new 2x raster before converting or scaling source pixels. At the

@@ -244,7 +244,7 @@ def parse_manifest(
 
     provider = None
     if "message_provider" in manifest:
-        from .message_adapters import DeclarativeMessageAdapter
+        from spellcursor.extensions.message_adapters import DeclarativeMessageAdapter
         try:
             provider = DeclarativeMessageAdapter(manifest["message_provider"])
         except (TypeError, ValueError) as error:

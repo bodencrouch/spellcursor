@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 from qtpy.QtWidgets import QApplication, QDialog, QCheckBox
 from qtpy.QtCore import QTimer
-from spellcursor.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
-from spellcursor.selected_text_action import SelectedTextAction, BUNDLED_SOURCE, _RUNNING
+from spellcursor.extensions.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
+from spellcursor.ui.selected_text_action import SelectedTextAction, BUNDLED_SOURCE, _RUNNING
 
 app = QApplication.instance() or QApplication([])
 
@@ -35,7 +35,7 @@ def test_bundled_source_present_and_no_execution_at_construction():
 def test_background_real_worker_selected_text_plaintext():
     panel = SelectedTextAction()
     panel.set_selection('<b>only selected</b>')
-    with patch('spellcursor.selected_text_action.approve_extension', approve):
+    with patch('spellcursor.ui.selected_text_action.approve_extension', approve):
         panel.run_selected()
         panel.run_selected()  # Duplicate invocation does not start a second job.
         pump_until(lambda: panel._job is None)
@@ -47,7 +47,7 @@ def test_background_real_worker_selected_text_plaintext():
 def test_cancel_before_queued_review_does_not_prompt():
     panel = SelectedTextAction()
     panel.set_selection('old private rows')
-    with patch('spellcursor.selected_text_action.approve_extension') as consent:
+    with patch('spellcursor.ui.selected_text_action.approve_extension') as consent:
         panel.run_selected()
         panel.invalidate()
         pump_until(lambda: not _RUNNING)
@@ -63,7 +63,7 @@ def test_selection_replaced_during_review_denies_and_discards():
     def changed(parent, review, dialog_created=None):
         panel.set_selection('new text')
         return approve(parent, review)
-    with patch('spellcursor.selected_text_action.approve_extension', changed):
+    with patch('spellcursor.ui.selected_text_action.approve_extension', changed):
         panel.run_selected()
         pump_until(lambda: not _RUNNING)
     assert panel.result.toPlainText() == ''
@@ -146,7 +146,7 @@ def test_native_snapshot_action_default_available_and_crop_invalidates():
 def test_close_cancels_pending_review_without_execution():
     panel = SelectedTextAction()
     panel.set_selection('private')
-    with patch('spellcursor.selected_text_action.approve_extension') as consent:
+    with patch('spellcursor.ui.selected_text_action.approve_extension') as consent:
         panel.run_selected()
         panel.close()
         pump_until(lambda: not _RUNNING)
@@ -164,8 +164,8 @@ def test_application_shutdown_drains_active_job(tmp_path):
 import sys
 from qtpy.QtWidgets import QApplication
 from qtpy.QtCore import QTimer
-from spellcursor.selected_text_action import SelectedTextJob
-from spellcursor.isolated_worker import Approval
+from spellcursor.ui.selected_text_action import SelectedTextJob
+from spellcursor.extensions.isolated_worker import Approval
 app = QApplication([])
 job = SelectedTextJob('', sys.argv[1])
 def approve(review):
@@ -188,8 +188,8 @@ print('clean shutdown')
 
 def test_repeated_consent_does_not_retain_source_dialogs():
     from qtpy.QtCore import QCoreApplication, QEvent
-    from spellcursor.extension_consent import approve_extension
-    from spellcursor.isolated_worker import ReviewRequest
+    from spellcursor.ui.extension_consent import approve_extension
+    from spellcursor.extensions.isolated_worker import ReviewRequest
     panel = SelectedTextAction()
     request = ReviewRequest('digest', 'def run(context): return "ok"', (SELECTION_READ_TEXT,))
     for _ in range(3):

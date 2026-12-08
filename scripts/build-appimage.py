@@ -93,7 +93,7 @@ def main():
     run(str(PYTHON), "-m", "PyInstaller", "--noconfirm", "--clean",
         "--onedir", "--console", "--name", "spellcursor-extension-worker",
         "--distpath", str(DIST), "--workpath", str(BUILD / "worker-work"),
-        "--specpath", str(BUILD), "src/spellcursor/_isolated_worker_main.py", env=env)
+        "--specpath", str(BUILD), "src/spellcursor/extensions/_isolated_worker_main.py", env=env)
     run(str(PYTHON), "scripts/verify-frozen-worker.py",
         str(DIST / "spellcursor-extension-worker" / "spellcursor-extension-worker"),
         str(DIST / "spellcursor" / "_internal/spellcursor_extensions/selected_text.py"),

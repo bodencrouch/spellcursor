@@ -1,8 +1,8 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from qtpy.QtWidgets import QApplication, QMessageBox
-from spellcursor.journal import Journal
-from spellcursor.notes import NoteEditor, NotesWindow, export_notes, import_notes
+from spellcursor.storage.journal import Journal
+from spellcursor.ui.notes import NoteEditor, NotesWindow, export_notes, import_notes
 
 APP=QApplication.instance() or QApplication([])
 

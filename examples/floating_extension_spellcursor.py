@@ -11,7 +11,7 @@ from qtpy.QtGui import QPainter, QPainterPath, QColor, QPen, QPixmap
 from qtpy.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLayout,
     QHBoxLayout, QFrame, QListWidget, QPlainTextEdit, QSizeGrip, QScrollArea)
 from spellcursor.model import SpellcursorModel, PixelRect
-from spellcursor.ocr import TesseractOcr
+from spellcursor.capture.ocr import TesseractOcr
 from overlay_extension_host import OverlayExtensionHost
 
 STYLE = """

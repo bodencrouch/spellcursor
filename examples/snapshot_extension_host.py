@@ -14,10 +14,10 @@ from qtpy.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
-from spellcursor.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
+from spellcursor.extensions.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
 from spellcursor.model import SpellcursorModel
-from spellcursor.ocr import TesseractOcr
-from spellcursor.widgets import SnapshotCanvas
+from spellcursor.capture.ocr import TesseractOcr
+from spellcursor.ui.widgets import SnapshotCanvas
 
 EXTENSION = Path(__file__).resolve().parent / "extensions" / "read_selected_text.py"
 MAX_IMAGE_PIXELS = 16_000_000

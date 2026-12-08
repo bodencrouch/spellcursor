@@ -4,8 +4,8 @@ from qtpy.QtCore import QObject, Signal, Qt, QRectF, QPointF
 from qtpy.QtWidgets import QApplication, QMessageBox
 from qtpy.QtGui import QCloseEvent, QCursor, QImage, QPainter
 from qtpy.QtTest import QTest
-from spellcursor.desktop import DesktopSpellcursor
-from spellcursor.journal import Journal
+from spellcursor.ui.desktop import DesktopSpellcursor
+from spellcursor.storage.journal import Journal
 
 APP = QApplication.instance() or QApplication([])
 
@@ -130,7 +130,7 @@ def test_failed_observation_stays_pending_until_retry(tmp_path, monkeypatch):
     assert event.isAccepted()
     # Closing is safe because the failed write remains in the durable queue.
     # A closed host's SQLite spool must never be reused for retry.
-    from spellcursor.spool import ObservationSpool
+    from spellcursor.storage.spool import ObservationSpool
     queued = ObservationSpool(surface._spool_path)
     assert len(queued) == 1
     queued.close()
@@ -163,7 +163,7 @@ def test_startup_storage_failure_explains_failure_without_capture(monkeypatch):
     import sys
     import sqlite3
     import spellcursor.app as app_module
-    import spellcursor.desktop as desktop_module
+    import spellcursor.ui.desktop as desktop_module
     messages = []
     def fail(*args, **kwargs):
         raise sqlite3.DatabaseError('Invalid local database')

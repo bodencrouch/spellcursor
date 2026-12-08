@@ -18,12 +18,12 @@ from qtpy.QtGui import QImage
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
-import spellcursor.ocr as ocr_module
+import spellcursor.capture.ocr as ocr_module
 from spellcursor.app import _configure_qt_platform
-from spellcursor.bundled_extensions import load_action_catalog
-import spellcursor.isolated_worker as runtime
-from spellcursor.isolated_worker import Approval, runtime_available
-from spellcursor.screen_capture import QtScreenSnapshotOperation, platform_capability, qt_screen_capability
+from spellcursor.extensions.bundled import load_action_catalog
+import spellcursor.extensions.isolated_worker as runtime
+from spellcursor.extensions.isolated_worker import Approval, runtime_available
+from spellcursor.capture.screen_capture import QtScreenSnapshotOperation, platform_capability, qt_screen_capability
 
 APP = QApplication.instance() or QApplication([])
 
@@ -252,7 +252,7 @@ def test_load_action_catalog_discovers_addon_entry_points_without_importing(
 
 
 def test_platform_accessibility_capability_and_non_linux_fast_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    from spellcursor import accessibility
+    from spellcursor.capture import accessibility
 
     linux_cap = accessibility.platform_accessibility_capability("linux")
     assert linux_cap.implemented is True

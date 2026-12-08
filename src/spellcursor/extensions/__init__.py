@@ -1,0 +1,1 @@
+"""Spellcursor extensions subpackage."""

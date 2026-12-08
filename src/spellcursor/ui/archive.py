@@ -8,7 +8,7 @@ from qtpy.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog,
                               QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                               QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
-from .journal import export_records
+from spellcursor.storage.journal import export_records
 
 SELECTION_SCOPE = 'spellcursor:archive-selection'
 PAGE_SIZE = 1000

@@ -2,7 +2,7 @@
 from qtpy.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from qtpy.QtGui import QColor, QImage, QPainter, QPen
 from qtpy.QtWidgets import QLabel, QWidget, QListWidget
-from .model import PixelRect
+from ..model import PixelRect
 
 
 class SnapshotCanvas(QWidget):

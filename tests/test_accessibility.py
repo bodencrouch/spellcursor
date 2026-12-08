@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
-from spellcursor.accessibility import read_snapshot
-from spellcursor.message_adapters import DeclarativeMessageAdapter
+from spellcursor.capture.accessibility import read_snapshot
+from spellcursor.extensions.message_adapters import DeclarativeMessageAdapter
 
 EXAMPLE_ADAPTER = DeclarativeMessageAdapter({
     'version': 1,
@@ -95,7 +95,7 @@ def test_worker_stop_restart_serializes_and_discards_old_result():
     import time
     from qtpy.QtCore import QCoreApplication
     from qtpy.QtTest import QTest
-    from spellcursor.accessibility import AccessibilityCapture, _RUNNING
+    from spellcursor.capture.accessibility import AccessibilityCapture, _RUNNING
     app = QCoreApplication.instance() or QCoreApplication([])
     entered, release = threading.Event(), threading.Event()
     calls = []
@@ -136,7 +136,7 @@ def test_deleted_owner_does_not_destroy_running_worker():
     from qtpy.QtCore import QCoreApplication
     from qtpy.QtTest import QTest
     from shiboken6 import delete
-    from spellcursor.accessibility import AccessibilityCapture, _RUNNING
+    from spellcursor.capture.accessibility import AccessibilityCapture, _RUNNING
     app = QCoreApplication.instance() or QCoreApplication([])
     entered = threading.Event()
     def reader(*, cancelled, allow_inactive=False):
@@ -157,7 +157,7 @@ def test_deleted_owner_does_not_destroy_running_worker():
 
 def test_allow_inactive_keeps_showing_guard(monkeypatch):
     import sys
-    import spellcursor.accessibility as accessibility
+    import spellcursor.capture.accessibility as accessibility
     app = tree()
     visible = { 'showing' }
     states = SimpleNamespace(contains=lambda state: state in visible)
@@ -187,7 +187,7 @@ def test_allow_inactive_callback_is_sampled_on_owner_thread():
     import time
     from qtpy.QtCore import QCoreApplication, QThread
     from qtpy.QtTest import QTest
-    from spellcursor.accessibility import AccessibilityCapture, _RUNNING
+    from spellcursor.capture.accessibility import AccessibilityCapture, _RUNNING
     app = QCoreApplication.instance() or QCoreApplication([])
     sampled, values = [], []
     def reader(*, cancelled, allow_inactive):
@@ -207,7 +207,7 @@ def test_cancelled_native_helper_is_reaped(monkeypatch):
     import subprocess
     import sys
     import pytest
-    import spellcursor.accessibility as module
+    import spellcursor.capture.accessibility as module
     original = subprocess.Popen
     children = []
     def launch(*args, **kwargs):
@@ -226,7 +226,7 @@ def test_native_helper_response_failures_reap_and_recover(monkeypatch):
     import subprocess
     import sys
     import pytest
-    import spellcursor.accessibility as module
+    import spellcursor.capture.accessibility as module
     original = subprocess.Popen
     snapshot = dict(scope='example-chat:123', messages=[dict(id='456', text='Captured')],
                     window=None, status='ok', complete=True)

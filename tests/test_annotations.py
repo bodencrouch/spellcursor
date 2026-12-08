@@ -1,7 +1,7 @@
 import json
 import sqlite3
 import pytest
-from spellcursor.journal import Journal
+from spellcursor.storage.journal import Journal
 
 
 def test_notes_stay_with_message_and_basis_across_edits_restart_and_tags(tmp_path):

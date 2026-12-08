@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
-from spellcursor.isolated_worker import Approval, MAX_RESULT_BYTES, SELECTION_READ_TEXT, run_extension
+from spellcursor.extensions.isolated_worker import Approval, MAX_RESULT_BYTES, SELECTION_READ_TEXT, run_extension
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "examples/extensions/read_selected_text.py"

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/wayland-runtime.yml, src/spellcursor/capture.py, src/spellcursor/screen_capture.py]
+    paths: [.github/workflows/wayland-runtime.yml, src/spellcursor/capture/portal.py, src/spellcursor/capture/screen_capture.py]
 permissions:
   contents: read
 jobs:
@@ -69,7 +69,7 @@ jobs:
           import json, os, sys, time
           from pathlib import Path
           from qtpy.QtWidgets import QApplication
-          from spellcursor.screen_capture import PortalScreenshotOperation, platform_capability
+          from spellcursor.capture.screen_capture import PortalScreenshotOperation, platform_capability
           from qtpy.QtDBus import QDBusConnection, QDBusMessage
           app = QApplication([])
           assert app.platformName() == "wayland", app.platformName()
@@ -104,7 +104,7 @@ jobs:
           from qtpy.QtCore import Qt
           from qtpy.QtGui import QColor, QPainter, QFont
           from qtpy.QtWidgets import QWidget
-          from spellcursor.capture import PortalCapture
+          from spellcursor.capture.portal import PortalCapture
           class SyntheticScene(QWidget):
               def paintEvent(self, event):
                   painter = QPainter(self)

@@ -10,8 +10,8 @@ from threading import Event
 from qtpy.QtCore import QThread, Signal, QSaveFile, QIODevice
 from qtpy.QtWidgets import QWidget, QVBoxLayout, QPushButton, QPlainTextEdit, QLabel, QApplication, QFileDialog
 
-from .extension_consent import approve_extension
-from .isolated_worker import SELECTION_READ_TEXT, RunResult, run_extension, runtime_available
+from spellcursor.ui.extension_consent import approve_extension
+from spellcursor.extensions.isolated_worker import SELECTION_READ_TEXT, RunResult, run_extension, runtime_available
 import spellcursor_extensions
 
 BUNDLED_SOURCE = Path(spellcursor_extensions.__file__).with_name('selected_text.py')

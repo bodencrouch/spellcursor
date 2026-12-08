@@ -1,6 +1,6 @@
 """Accessible preferences for ordering, hiding, and remapping Spellcursor actions."""
 
-from .extensions import action_command
+from spellcursor.extensions.catalog import action_command
 
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QKeySequence

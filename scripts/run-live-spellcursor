@@ -11,4 +11,4 @@ if [ "$#" -ne 1 ] || [ "$1" != "--x11" ]; then
     exit 2
 fi
 PYTHON="${SPELLCURSOR_PYTHON:-/usr/bin/python3}"
-PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m spellcursor.live_overlay
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m spellcursor.ui.live_overlay

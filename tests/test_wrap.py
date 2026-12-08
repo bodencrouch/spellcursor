@@ -5,7 +5,7 @@ from qtpy.QtGui import QImage
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 from spellcursor.model import PixelRect
-from spellcursor.wrap import WrapCanvas
+from spellcursor.ui.wrap import WrapCanvas
 
 APP = QApplication.instance() or QApplication([])
 

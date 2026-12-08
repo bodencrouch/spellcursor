@@ -50,7 +50,7 @@ def test_extension_drag_feedback_repeated_cancel_and_malformed_target(tmp_path, 
         assert surface._generic_target is None
         assert surface._drag is None
         assert journal.selected('room') == ['1']
-    from spellcursor.desktop import QMenu
+    from spellcursor.ui.desktop import QMenu
     menus = []
     from qtpy.QtCore import QTimer, QCoreApplication, QEvent
     def dismiss_menu():

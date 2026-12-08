@@ -4,7 +4,7 @@ from qtpy.QtCore import Qt, QRect, Signal
 from qtpy.QtGui import QColor, QImage, QPainter, QPen
 from qtpy.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLayout,
                             QHBoxLayout, QMessageBox, QScrollArea, QInputDialog)
-from spellcursor.live_capture import LiveCaptureSource, create_live_source
+from spellcursor.capture.live_capture import LiveCaptureSource, create_live_source
 
 
 class RegionPicker(QWidget):
@@ -121,7 +121,7 @@ class LiveSpellcursor(QWidget):
         instruction = None
         if self.window_mode:
             try:
-                from .live_window_x11 import list_window_sources
+                from spellcursor.capture.live_window_x11 import list_window_sources
                 windows = list_window_sources()
                 if not windows:
                     self.status.setText('No eligible application window is available.')
@@ -249,7 +249,7 @@ class LiveSpellcursor(QWidget):
         self.stream.stop('Frozen for review; live capture stopped and preview cleared')
         self.retire_review()
         try:
-            from .frozen_overlay import FrozenImageTarget, FrozenSpellcursor
+            from spellcursor.ui.frozen_overlay import FrozenImageTarget, FrozenSpellcursor
             target = self.frozen_target = FrozenImageTarget(image)
             target.show()
             self._freeze_serial += 1

@@ -124,10 +124,10 @@ class FloatingTests(unittest.TestCase):
     def test_failed_start_cancel_cleans_ocr_tempfile(self):
         from unittest.mock import patch
         from spellcursor.model import PixelRect
-        from spellcursor.ocr import TesseractOcr
+        from spellcursor.capture.ocr import TesseractOcr
         from qtpy.QtCore import QEventLoop,QTimer
         reader=TesseractOcr();image=QImage(40,20,QImage.Format_RGB32);image.fill(0xffffff)
-        with patch('spellcursor.ocr.shutil.which',return_value='/no-such-spellcursor-ocr-binary'):
+        with patch('spellcursor.capture.ocr.shutil.which',return_value='/no-such-spellcursor-ocr-binary'):
             reader.recognize(image,'synthetic',PixelRect(0,0,40,20),1)
         paths=[Path(job[0].name) for job in reader._jobs.values()]
         reader.cancel();loop=QEventLoop();QTimer.singleShot(100,loop.quit);loop.exec()
@@ -152,7 +152,7 @@ class FloatingTests(unittest.TestCase):
         from unittest.mock import patch,Mock
         from qtpy.QtCore import QTimer
         from qtpy.QtWidgets import QDialogButtonBox
-        from spellcursor.isolated_worker import ReviewRequest
+        from spellcursor.extensions.isolated_worker import ReviewRequest
         screen=Mock();screen.availableGeometry.return_value=QRect(0,0,480,420)
         def inspect():
             dialog=self.app.activeModalWidget()

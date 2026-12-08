@@ -14,8 +14,8 @@ from qtpy.QtCore import QCoreApplication, QObject, QSettings, Signal
 from qtpy.QtWidgets import QApplication
 
 import spellcursor_extensions
-from spellcursor.desktop import DesktopSpellcursor
-from spellcursor.journal import Journal
+from spellcursor.ui.desktop import DesktopSpellcursor
+from spellcursor.storage.journal import Journal
 
 APP = QApplication.instance() or QApplication([])
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,9 +68,9 @@ def test_core_is_app_agnostic_and_read_only() -> None:
     )
     assert bundled_dirs == ["spellcursor.accessibility"]
 
-    src_stems = [p.stem for p in (ROOT / "src/spellcursor").glob("*.py")]
+    src_stems = [p.stem for p in (ROOT / "src/spellcursor").rglob("*.py")]
     for forbidden_part in ("_input", "input_", "movement", "l_dbus"):
         assert not any(forbidden_part in stem for stem in src_stems), forbidden_part
 
-    capture_src = (ROOT / "src/spellcursor/capture.py").read_text(encoding="utf-8")
+    capture_src = (ROOT / "src/spellcursor/capture/portal.py").read_text(encoding="utf-8")
     assert 'f"spellcursor_{uuid.uuid4().hex}"' in capture_src

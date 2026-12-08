@@ -67,8 +67,8 @@ class _BusUnavailable(Exception):
 
 
 # Public types retain their historical import path for existing callers.
-from .message_adapters import MessageIdentity, MessageAdapter
-from .message_adapters import DeclarativeMessageAdapter, validate_message_adapter
+from spellcursor.extensions.message_adapters import MessageIdentity, MessageAdapter
+from spellcursor.extensions.message_adapters import DeclarativeMessageAdapter, validate_message_adapter
 
 _ADAPTERS: dict[str, MessageAdapter] = {}
 
@@ -645,7 +645,7 @@ def _isolated_snapshot(cancelled, allow_inactive, direction, adapter=None,
     # libatspi owns native caches; keep them off Qt worker threads and outside
     # the UI process. A failed read must never corrupt the overlay or journal.
     command = ([sys.executable] if getattr(sys, 'frozen', False)
-               else [sys.executable, '-m', 'spellcursor.accessibility'])
+               else [sys.executable, '-m', 'spellcursor.capture.accessibility'])
     resolved = _resolve_adapter(adapter)
     if not callable(getattr(resolved, 'to_declaration', None)):
         raise ValueError('isolated capture requires a declarative message provider')
@@ -687,7 +687,7 @@ def _isolated_snapshot(cancelled, allow_inactive, direction, adapter=None,
 
 def _isolated_element(point, cancelled):
     command = ([sys.executable] if getattr(sys, 'frozen', False)
-               else [sys.executable, '-m', 'spellcursor.accessibility'])
+               else [sys.executable, '-m', 'spellcursor.capture.accessibility'])
     command.extend(['--capture-worker', '--recognize-at', str(point[0]), str(point[1])])
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     deadline = time.monotonic()+4.5

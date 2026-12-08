@@ -10,8 +10,8 @@ from qtpy.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QPlainTextEdit, QScrollArea, QVBoxLayout)
 
-from .archive import PAGE_SIZE, save_text
-from .journal import normalized_tags, _observation_time
+from spellcursor.ui.archive import PAGE_SIZE, save_text
+from spellcursor.storage.journal import normalized_tags, _observation_time
 
 
 def export_notes(journal):

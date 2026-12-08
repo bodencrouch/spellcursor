@@ -7,7 +7,7 @@ from pathlib import Path
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
     QScrollArea, QFrame, QLabel, QPlainTextEdit, QCheckBox, QDialogButtonBox)
-from spellcursor.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
+from spellcursor.extensions.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
 
 EXTENSION = Path(__file__).resolve().parent / "extensions" / "read_selected_text.py"
 

@@ -8,7 +8,7 @@ from qtpy.QtCore import QSettings
 from qtpy.QtWidgets import QActionGroup
 from qtpy.QtWidgets import QMenu, QMessageBox
 
-from .extensions import action_command
+from spellcursor.extensions.catalog import action_command
 
 _SELECTION_COMMANDS = {'spellcursor.copy_selected', 'spellcursor.export_selected', 'spellcursor.message.notes'}
 _EXPORT_FORMATS = (

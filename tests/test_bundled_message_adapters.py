@@ -12,12 +12,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from spellcursor.bundled_extensions import (
+from spellcursor.extensions.bundled import (
     DEFAULT_MESSAGE_ADAPTER,
     load_bundled_message_adapters,
     validate_message_adapter,
 )
-from spellcursor.message_adapters import (
+from spellcursor.extensions.message_adapters import (
     DeclarativeMessageAdapter,
     MESSAGE_ADAPTER_API_VERSION,
     MessageIdentity,
@@ -116,11 +116,11 @@ class BundledAdapterTests(unittest.TestCase):
         for value in (object(), type('Bad', (), {'key': 'bad key'})()):
             with self.assertRaises(ValueError):
                 validate_message_adapter(value)
-        with patch('spellcursor.bundled_extensions.bundled_message_adapters', return_value=(self.adapter,)):
+        with patch('spellcursor.extensions.bundled.bundled_message_adapters', return_value=(self.adapter,)):
             loaded = load_bundled_message_adapters()
             self.assertEqual(list(loaded), ['example-chat'])
         with patch(
-            'spellcursor.bundled_extensions.bundled_message_adapters',
+            'spellcursor.extensions.bundled.bundled_message_adapters',
             return_value=(self.adapter, self.adapter),
         ):
             with self.assertRaises(ValueError):
@@ -129,7 +129,7 @@ class BundledAdapterTests(unittest.TestCase):
     def test_fresh_process_loads_without_gui_or_default_third_party_adapter(self):
         script = f'''import sys, json
 sys.path.insert(0, {str(ROOT/'src')!r})
-from spellcursor.bundled_extensions import DEFAULT_MESSAGE_ADAPTER, load_bundled_message_adapters
+from spellcursor.extensions.bundled import DEFAULT_MESSAGE_ADAPTER, load_bundled_message_adapters
 print(json.dumps([DEFAULT_MESSAGE_ADAPTER, sorted(load_bundled_message_adapters())]))
 '''
         result = subprocess.run(
@@ -145,7 +145,7 @@ print(json.dumps([DEFAULT_MESSAGE_ADAPTER, sorted(load_bundled_message_adapters(
 @unittest.skipUnless(qt_core_available(), 'QtPy and a usable Qt binding are required')
 class HostIntegrationTests(unittest.TestCase):
     def test_host_registry_compatibility_and_synthetic_snapshot(self):
-        from spellcursor import accessibility
+        from spellcursor.capture import accessibility
         from test_accessibility import EXAMPLE_ADAPTER, tree
 
         self.assertIs(accessibility.MessageIdentity, MessageIdentity)
@@ -158,12 +158,12 @@ class HostIntegrationTests(unittest.TestCase):
         self.assertTrue(all(x['source'] == EXAMPLE_ADAPTER.source_name for x in result['messages']))
 
     def test_real_capture_helper_with_synthetic_tree(self):
-        from spellcursor import accessibility
+        from spellcursor.capture import accessibility
         from test_accessibility import EXAMPLE_ADAPTER
 
         wrapper = f"""import sys
 sys.path[:0] = [{str(ROOT/'src')!r}, {str(ROOT/'tests')!r}]
-from spellcursor import accessibility
+from spellcursor.capture import accessibility
 from test_accessibility import EXAMPLE_ADAPTER, tree
 accessibility.register_adapter(EXAMPLE_ADAPTER)
 read_snapshot = accessibility.read_snapshot
@@ -180,7 +180,7 @@ raise SystemExit(accessibility.capture_worker())
 
             def launch(command, **kwargs):
                 commands.append(command)
-                self.assertEqual(command[1:3], ['-m', 'spellcursor.accessibility'])
+                self.assertEqual(command[1:3], ['-m', 'spellcursor.capture.accessibility'])
                 return original([sys.executable, str(entry), *command[3:]], **kwargs)
 
             with patch.object(accessibility.subprocess, 'Popen', side_effect=launch):
@@ -191,7 +191,7 @@ raise SystemExit(accessibility.capture_worker())
         self.assertEqual(commands[0][commands[0].index('--adapter') + 1], EXAMPLE_ADAPTER.key)
 
     def test_host_custom_registration_and_conflict_behavior(self):
-        from spellcursor import accessibility
+        from spellcursor.capture import accessibility
 
         class Other(DeclarativeMessageAdapter):
             def __init__(self):

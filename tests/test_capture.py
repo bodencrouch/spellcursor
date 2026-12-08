@@ -14,8 +14,8 @@ from qtpy.QtGui import QImage
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
-import spellcursor.capture as capture_module
-from spellcursor.capture import PortalCapture, _PortalRequest, load_local_image
+import spellcursor.capture.portal as capture_module
+from spellcursor.capture.portal import PortalCapture, _PortalRequest, load_local_image
 
 APP = QApplication.instance() or QApplication([])
 

@@ -2,4 +2,4 @@
 import json
 from pathlib import Path
 
-APPEARANCE = json.loads((Path(__file__).parent / 'assets' / 'wrap.json').read_text())
+APPEARANCE = json.loads((Path(__file__).resolve().parent.parent / 'assets' / 'wrap.json').read_text(encoding='utf-8'))

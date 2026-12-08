@@ -1,3 +1,4 @@
+import os
 from spellcursor.journal import Journal
 
 
@@ -95,8 +96,9 @@ def test_selection_backup_and_private_permissions(tmp_path):
     journal.set_selected('other', ['z'])
     backup = tmp_path / 'backup.sqlite'
     journal.backup(backup)
-    assert journal.path.stat().st_mode & 0o777 == 0o600
-    assert backup.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert journal.path.stat().st_mode & 0o777 == 0o600
+        assert backup.stat().st_mode & 0o777 == 0o600
     journal.close()
     for path in (journal.path, backup):
         restored = Journal(path)

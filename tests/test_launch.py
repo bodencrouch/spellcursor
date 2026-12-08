@@ -1,6 +1,9 @@
 import os
 from pathlib import Path
 import subprocess
+import pytest
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX shell launcher")
 
 ROOT = Path(__file__).parents[1]
 

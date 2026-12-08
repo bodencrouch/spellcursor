@@ -757,7 +757,7 @@ class Journal:
                 self.connection.backup(destination)
             finally:
                 destination.close()
-            with open(temporary, 'rb') as saved:
+            with open(temporary, 'r+b') as saved:
                 os.fsync(saved.fileno())
             os.replace(temporary, path)
             if os.name == 'posix':

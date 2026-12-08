@@ -127,7 +127,8 @@ def test_archive_history_selection_and_safe_io(tmp_path):
     assert restored.records.count() == 4
     target = tmp_path / 'export.txt'
     save_text(target, 'preserved')
-    assert target.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert target.stat().st_mode & 0o777 == 0o600
     try:
         save_text(target, '\ud800')
     except UnicodeEncodeError:

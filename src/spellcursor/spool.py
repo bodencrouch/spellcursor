@@ -77,7 +77,8 @@ class ObservationSpool:
                 raise SpoolError('spool path is not a regular file')
             if hasattr(os, 'getuid') and info.st_uid != os.getuid():
                 raise SpoolError('spool file is not owned by the current user')
-            os.fchmod(fd, 0o600)
+            if hasattr(os, 'fchmod'):
+                os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
         self.connection = sqlite3.connect(self.path, timeout=5.0)

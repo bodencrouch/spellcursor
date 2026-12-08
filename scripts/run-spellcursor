@@ -6,7 +6,7 @@ if [ -n "${SPELLCURSOR_PYTHON:-}" ]; then
 elif [ -x "$ROOT/.venv/bin/python" ]; then
     PYTHON="$ROOT/.venv/bin/python"
 else
-    PYTHON="/usr/bin/python3"
+    PYTHON="$(command -v python3 || echo /usr/bin/python3)"
 fi
 if ! "$PYTHON" -c 'import qtpy; from qtpy.QtWidgets import QApplication; print(qtpy.API_NAME)' >/dev/null 2>&1; then
     echo "Spellcursor requires Python 3.11+, QtPy, and a supported Qt binding (PySide6, PyQt6, or PyQt5)." >&2

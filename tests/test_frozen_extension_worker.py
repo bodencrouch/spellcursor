@@ -53,6 +53,7 @@ def test_missing_worker_fails_before_consent_and_data(tmp_path, monkeypatch):
     assert not runtime.runtime_available()
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='Windows does not enforce POSIX executable mode bits')
 def test_nonexecutable_worker_is_unavailable(tmp_path, monkeypatch):
     frozen_layout(tmp_path, monkeypatch, executable=False)
     assert not runtime.runtime_available()
@@ -90,8 +91,14 @@ def test_frozen_launch_preserves_protocol_and_sanitized_environment(tmp_path, mo
     assert result.status == 'ok'
     assert result.text == 'Only synthetic approved text'
     assert launched[0][0] == [str(worker)]
-    assert launched[0][1]['env'] == {'PATH': os.defpath, 'LANG': 'C.UTF-8'}
-    assert launched[0][1]['start_new_session'] is True
+    env = launched[0][1]['env']
+    assert env == runtime._worker_env()
+    for blocked in ('LD_LIBRARY_PATH', '_PYI_APPLICATION_HOME_DIR', 'PYTHONPATH'):
+        assert blocked not in env
+    if os.name == 'posix':
+        assert launched[0][1]['start_new_session'] is True
+    else:
+        assert 'creationflags' in launched[0][1]
 
 
 def load_build_gate():

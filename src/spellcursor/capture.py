@@ -298,12 +298,22 @@ def load_local_image(uri: str, *, max_pixels: int = 32_000_000) -> QImage:
         if (parsed.scheme != "file" or parsed.netloc not in ("", "localhost")
                 or parsed.query or parsed.fragment):
             raise ValueError("Screenshot portal returned a non-local or ambiguous image URI")
-        path = unquote(parsed.path, errors="strict")
+        from urllib.request import url2pathname
+        raw_path = unquote(parsed.path, errors="strict")
+        if "\0" in raw_path:
+            raise ValueError("Screenshot portal returned an invalid local image path")
+        path = url2pathname(raw_path) if os.name == "nt" else raw_path
         if not os.path.isabs(path) or "\0" in path:
             raise ValueError("Screenshot portal returned an invalid local image path")
         limit = 64 * 1024 * 1024
-        # Nonblocking open prevents a malicious FIFO from blocking before fstat.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        # Nonblocking open prevents a malicious FIFO from blocking before fstat on POSIX.
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        fd = os.open(path, flags)
         with os.fdopen(fd, "rb") as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:

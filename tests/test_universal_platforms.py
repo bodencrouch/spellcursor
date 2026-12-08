@@ -145,7 +145,8 @@ def test_find_tesseract_across_platforms(tmp_path: Path, monkeypatch) -> None:
         return orig_is_file(self)
 
     with patch.object(Path, "is_file", fake_is_file):
-        assert ocr_module.find_tesseract("darwin", {}) == "/opt/homebrew/bin/tesseract"
+        mac_found = ocr_module.find_tesseract("darwin", {})
+        assert mac_found is not None and mac_found.replace("\\", "/") == "/opt/homebrew/bin/tesseract"
         win_found = ocr_module.find_tesseract("win32", {})
         assert win_found is not None and "Tesseract-OCR" in win_found
 

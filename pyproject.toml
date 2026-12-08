@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Desktop Environment",
     "Topic :: Utilities",
 ]
-dependencies = ["qtpy>=2.4", "spellcursor-sdk>=0.2.0"]
+dependencies = ["qtpy>=2.4", "spellcursor-sdk>=0.3.0"]
 
 [project.urls]
 Homepage = "https://github.com/bodencrouch/spellcursor"

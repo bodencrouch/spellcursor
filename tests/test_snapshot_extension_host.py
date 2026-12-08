@@ -55,7 +55,7 @@ class SnapshotHostTests(unittest.TestCase):
         runner.assert_not_called()
 
     def test_selected_rows_only_and_literal_result(self):
-        from spellcursor.extension_runtime import Approval
+        from spellcursor.isolated_worker import Approval
         self.host.rows.addItems(["do not share", "<b>selected</b>", "also private"])
         self.host.rows.item(1).setSelected(True)
         with patch.object(self.host, "approve", lambda request: Approval(
@@ -64,7 +64,7 @@ class SnapshotHostTests(unittest.TestCase):
         self.assertEqual(self.host.result.toPlainText(), "<b>selected</b>")
 
     def test_consent_dialog_starts_unchecked_and_cancel_denies(self):
-        from spellcursor.extension_runtime import ReviewRequest
+        from spellcursor.isolated_worker import ReviewRequest
         def cancel():
             dialog = self.app.activeModalWidget()
             self.assertIsInstance(dialog, QDialog)
@@ -116,7 +116,7 @@ class SnapshotHostTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tesseract"), "Requires local Tesseract")
     def test_real_tesseract_pixels_to_extension_end_to_end(self):
-        from spellcursor.extension_runtime import Approval
+        from spellcursor.isolated_worker import Approval
         image = QImage(900, 240, QImage.Format_RGB32)
         image.fill(0xffffff)
         painter = QPainter(image)

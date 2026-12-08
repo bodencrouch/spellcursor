@@ -20,7 +20,7 @@ Please do **not** open public issues for unpatched security vulnerabilities or i
 
 Users and integrators should note the following architectural boundaries:
 
-1. **Extension Trust Boundaries:** Community addons installed via `<AppLocalDataLocation>/extensions` or `spellcursor.addons` entry points are declarative JSON metadata validated by `spellcursor-sdk` and never executed as third-party Python code. The isolated worker helper in `extension_runtime.py` is restricted to host-approved local scripts with explicit user confirmation per source hash.
+1. **Extension Trust Boundaries:** Community addons installed via `<AppLocalDataLocation>/extensions` or `spellcursor.addons` entry points are declarative JSON metadata validated by `spellcursor-sdk` and never executed as third-party Python code. The isolated worker helper in `isolated_worker.py` is restricted to host-approved local scripts with explicit user confirmation per source hash.
 2. **Local Storage Is Unencrypted:** Local SQLite databases (`observations.sqlite3`, `pending-observations.sqlite3`), source-crop images, and `QSettings` files are stored unencrypted in standard user directories. Protect sensitive workspaces with OS filesystem permissions and disk encryption.
 3. **Read-Only Scope (No OS Input Injection):** Spellcursor contains no OS pointer or keyboard injection modules and cannot dispatch synthetic mouse clicks or keystrokes.
 

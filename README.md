@@ -6,7 +6,7 @@ Spellcursor is a read-only local desktop cursor overlay utility written in Pytho
 
 - Python 3.11+
 - `qtpy` with `PySide6` (recommended; LGPL-3.0) or optional `PyQt6` / `PyQt5` (GPL-3.0)
-- `spellcursor-sdk>=0.2.0` (`https://github.com/bodencrouch/spellcursor-sdk`)
+- `spellcursor-sdk>=0.3.0` (`https://github.com/bodencrouch/spellcursor-sdk`)
 - Optional: `tesseract` (with English traineddata) for local OCR, `PyGObject` (Linux AT-SPI2 accessibility tree inspection), `python-xlib` (Linux X11 live window tracking)
 
 Note on display servers: On KDE Plasma Wayland sessions with XWayland (`DISPLAY`), `spellcursor` defaults to `QT_QPA_PLATFORM=xcb` for overlay positioning unless launched with `--accessibility` or an explicit `QT_QPA_PLATFORM`. GNOME Wayland, Sway/wlroots, macOS, and Windows use their native Qt platform plugins.

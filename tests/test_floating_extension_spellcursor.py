@@ -152,7 +152,7 @@ class FloatingTests(unittest.TestCase):
         from unittest.mock import patch,Mock
         from qtpy.QtCore import QTimer
         from qtpy.QtWidgets import QDialogButtonBox
-        from spellcursor.extension_runtime import ReviewRequest
+        from spellcursor.isolated_worker import ReviewRequest
         screen=Mock();screen.availableGeometry.return_value=QRect(0,0,480,420)
         def inspect():
             dialog=self.app.activeModalWidget()

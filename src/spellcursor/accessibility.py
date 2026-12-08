@@ -5,11 +5,54 @@ import time
 import json
 import subprocess
 import sys
+from dataclasses import dataclass
 
 from qtpy.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 
 DEFAULT_READ_TIMEOUT = 3.0
 MAX_READ_TIMEOUT = 12.0
+
+
+@dataclass(frozen=True, slots=True)
+class AccessibilityCapability:
+    """Explicit platform capability descriptor for live accessibility-tree capture."""
+
+    platform: str
+    backend: str
+    implemented: bool
+    detail: str
+
+
+def platform_accessibility_capability(platform: str | None = None) -> AccessibilityCapability:
+    """Report whether live accessibility-tree capture is supported on ``platform``."""
+    target = (platform or sys.platform).casefold()
+    if target.startswith("linux"):
+        return AccessibilityCapability(
+            platform="linux",
+            backend="at-spi2",
+            implemented=True,
+            detail="Linux AT-SPI2 live accessibility-tree capture is supported when an explicit provider is enabled.",
+        )
+    if target == "darwin":
+        return AccessibilityCapability(
+            platform="macos",
+            backend="unavailable",
+            implemented=False,
+            detail="Live AT-SPI2 accessibility capture is Linux-only; frozen screen snapshots, OCR, and notes work natively on macOS.",
+        )
+    if target.startswith("win"):
+        return AccessibilityCapability(
+            platform="windows",
+            backend="unavailable",
+            implemented=False,
+            detail="Live AT-SPI2 accessibility capture is Linux-only; frozen screen snapshots, OCR, and notes work natively on Windows.",
+        )
+    return AccessibilityCapability(
+        platform=target or "unknown",
+        backend="unavailable",
+        implemented=False,
+        detail="Live accessibility-tree capture is not implemented for this platform.",
+    )
 
 # Parentless threads stay alive after a panel closes, until their bounded read exits.
 _RUNNING: set[QThread] = set()
@@ -52,6 +95,8 @@ def _resolve_adapter(adapter):
 
 def _open_accessibility_bus():
     """Preflight the AT-SPI socket before libatspi can abort on a broken bus."""
+    if not sys.platform.startswith("linux"):
+        raise _BusUnavailable("AT-SPI2 is only available on Linux")
     try:
         import gi
         gi.require_version('Gio', '2.0')

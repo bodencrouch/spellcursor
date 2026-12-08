@@ -7,7 +7,7 @@ from pathlib import Path
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
     QScrollArea, QFrame, QLabel, QPlainTextEdit, QCheckBox, QDialogButtonBox)
-from spellcursor.extension_runtime import Approval, SELECTION_READ_TEXT, run_extension
+from spellcursor.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
 
 from .selected_text_action import BUNDLED_SOURCE
 EXTENSION = BUNDLED_SOURCE

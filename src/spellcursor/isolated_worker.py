@@ -124,7 +124,7 @@ def _worker_command() -> list[str]:
                 "Trusted Python runner unavailable in frozen builds without "
                 "the bundled spellcursor-extension-worker executable")
         return [str(worker)]
-    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_extension_worker.py")
+    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_isolated_worker_main.py")
     if not os.path.isfile(worker):
         raise RuntimeError("Trusted Python worker source is missing")
     return [sys.executable, "-I", "-S", worker]

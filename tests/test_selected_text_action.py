@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from qtpy.QtWidgets import QApplication, QDialog, QCheckBox
 from qtpy.QtCore import QTimer
-from spellcursor.extension_runtime import Approval, SELECTION_READ_TEXT, run_extension
+from spellcursor.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
 from spellcursor.selected_text_action import SelectedTextAction, BUNDLED_SOURCE, _RUNNING
 
 app = QApplication.instance() or QApplication([])
@@ -165,7 +165,7 @@ import sys
 from qtpy.QtWidgets import QApplication
 from qtpy.QtCore import QTimer
 from spellcursor.selected_text_action import SelectedTextJob
-from spellcursor.extension_runtime import Approval
+from spellcursor.isolated_worker import Approval
 app = QApplication([])
 job = SelectedTextJob('', sys.argv[1])
 def approve(review):
@@ -189,7 +189,7 @@ print('clean shutdown')
 def test_repeated_consent_does_not_retain_source_dialogs():
     from qtpy.QtCore import QCoreApplication, QEvent
     from spellcursor.extension_consent import approve_extension
-    from spellcursor.extension_runtime import ReviewRequest
+    from spellcursor.isolated_worker import ReviewRequest
     panel = SelectedTextAction()
     request = ReviewRequest('digest', 'def run(context): return "ok"', (SELECTION_READ_TEXT,))
     for _ in range(3):

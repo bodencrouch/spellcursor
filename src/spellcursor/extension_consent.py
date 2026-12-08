@@ -2,7 +2,7 @@
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QDialog, QScrollArea, QFrame, QWidget, QVBoxLayout,
     QLabel, QPlainTextEdit, QCheckBox, QDialogButtonBox)
-from .extension_runtime import Approval, SELECTION_READ_TEXT
+from .isolated_worker import Approval, SELECTION_READ_TEXT
 
 def approve_extension(parent, review, dialog_created=None):
     dialog = QDialog(parent)

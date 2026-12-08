@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from spellcursor.extension_runtime import (
+from spellcursor.isolated_worker import (
     Approval, MAX_RESULT_BYTES, MAX_SELECTION_BYTES, MAX_SOURCE_BYTES,
     SELECTION_READ_TEXT, TRUST_WARNING, run_extension,
 )
@@ -200,7 +200,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cli_eof_denies_and_explicit_confirmation_runs(self):
         self.write("def run(context): return 'hello'")
-        command = [sys.executable, "-m", "spellcursor.extension_runtime", str(self.source)]
+        command = [sys.executable, "-m", "spellcursor.isolated_worker", str(self.source)]
         denied = subprocess.run(command, input="", text=True, capture_output=True, timeout=5)
         self.assertEqual(denied.returncode, 1)
         self.assertIn('"status": "denied"', denied.stdout)
@@ -213,7 +213,7 @@ class RuntimeTests(unittest.TestCase):
         self.write("def run(context): return str(len(context.read_selection_text().split()))")
         selection = Path(self.directory.name) / "selection.txt"
         selection.write_text("hello useful world", encoding="utf-8")
-        command = [sys.executable, "-m", "spellcursor.extension_runtime", str(self.source),
+        command = [sys.executable, "-m", "spellcursor.isolated_worker", str(self.source),
                    "--selection-file", str(selection)]
         denied = subprocess.run(command, input="run unsandboxed Python\n\n",
                                 text=True, capture_output=True, timeout=5)

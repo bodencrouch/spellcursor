@@ -14,7 +14,7 @@ from qtpy.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
-from spellcursor.extension_runtime import Approval, SELECTION_READ_TEXT, run_extension
+from spellcursor.isolated_worker import Approval, SELECTION_READ_TEXT, run_extension
 from spellcursor.model import SpellcursorModel
 from spellcursor.ocr import TesseractOcr
 from spellcursor.widgets import SnapshotCanvas

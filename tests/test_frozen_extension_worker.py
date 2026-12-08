@@ -7,7 +7,7 @@ import sys
 from unittest.mock import patch
 
 import pytest
-from spellcursor import extension_runtime as runtime
+from spellcursor import isolated_worker as runtime
 from qtpy.QtWidgets import QApplication
 
 app = QApplication.instance() or QApplication([])
@@ -31,7 +31,7 @@ def frozen_layout(tmp_path, monkeypatch, executable=True):
 
 def test_source_launch_still_uses_isolated_python():
     assert runtime._worker_command() == [sys.executable, '-I', '-S',
-        str(Path(runtime.__file__).with_name('_extension_worker.py'))]
+        str(Path(runtime.__file__).with_name('_isolated_worker_main.py'))]
 
 
 def test_frozen_uses_fixed_sibling_not_gui_or_path(tmp_path, monkeypatch):
@@ -70,7 +70,7 @@ def test_frozen_denial_never_launches_or_reads_data(tmp_path, monkeypatch):
 def test_frozen_launch_preserves_protocol_and_sanitized_environment(tmp_path, monkeypatch):
     actual_python = sys.executable
     actual_popen = subprocess.Popen
-    source_worker = Path(runtime.__file__).with_name('_extension_worker.py')
+    source_worker = Path(runtime.__file__).with_name('_isolated_worker_main.py')
     _, worker = frozen_layout(tmp_path, monkeypatch)
     monkeypatch.setenv('_PYI_APPLICATION_HOME_DIR', '/wrong/gui/libraries')
     monkeypatch.setenv('LD_LIBRARY_PATH', '/wrong/gui/libraries')
@@ -103,7 +103,7 @@ def load_build_gate():
 
 def test_build_gate_protocol_with_source_worker():
     load_build_gate().verify_worker([sys.executable, '-I', '-S',
-        str(Path(runtime.__file__).with_name('_extension_worker.py'))], SOURCE, SOURCE)
+        str(Path(runtime.__file__).with_name('_isolated_worker_main.py'))], SOURCE, SOURCE)
 
 
 def test_build_gate_rejects_changed_reviewable_source(tmp_path):
@@ -172,7 +172,7 @@ def test_build_collects_exact_source_and_separate_worker_then_checks_before_pack
     assert len(builds) == 2
     assert f'{ROOT / "src/spellcursor_extensions/selected_text.py"}:spellcursor_extensions' in builds[0]
     assert '--console' in builds[1]
-    assert 'src/spellcursor/_extension_worker.py' in builds[1]
+    assert 'src/spellcursor/_isolated_worker_main.py' in builds[1]
     assert builds[0][builds[0].index('--workpath') + 1] != builds[1][builds[1].index('--workpath') + 1]
     gate = next(i for i, args in enumerate(calls) if 'scripts/verify-frozen-worker.py' in args)
     package = next(i for i, args in enumerate(calls) if '--appimage-extract-and-run' in args)
